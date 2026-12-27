@@ -1,5 +1,5 @@
 // ============================================================================
-//  Universal Hackintosh Deep Health Auditor v2.1 (Pure JXA / Foundation)
+//  Universal Hackintosh Deep Health Auditor v2.2 (Pure JXA / Foundation)
 //  ZERO Python / ZERO Xcode Command Line Tools required on fresh macOS!
 // ============================================================================
 ObjC.import("Foundation");
@@ -48,9 +48,15 @@ function run(argv) {
   var model = sh("sysctl -n hw.model");
   var cpu = sh("sysctl -n machdep.cpu.brand_string");
   var ocVer = sh("nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version 2>/dev/null | awk '{print $2}'");
+  var abVer = sh("nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:AutoBuilder-Version 2>/dev/null | awk '{print $2}'");
+  var abProf = sh("nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:AutoBuilder-Profile 2>/dev/null | cut -f2-");
   var bargs = sh("nvram boot-args 2>/dev/null | cut -f2-");
   log("  macOS: " + osVer + " (" + osBld + ") | SMBIOS: " + model + " | OpenCore: " + (ocVer || "N/A"));
   log("  CPU  : " + cpu);
+  if (abVer || abProf) {
+    log("  AutoBuilder NVRAM: v" + (abVer || "?") + (abProf ? " (" + abProf + ")" : ""));
+    addPass("AutoBuilder Telemetría", "NVRAM v" + (abVer || "?") + " activo");
+  }
   if (prof.Manufacturer || prof.Model) {
     log("  Perfil USB: " + (prof.Manufacturer || "") + " " + (prof.Model || "") + " (" + (prof.CpuGenerationLabel || "") + ")");
   }
@@ -144,6 +150,32 @@ function run(argv) {
     addPass("Thunderbolt 4", "OpenUSB4.kext activo (" + modes + " NHI)");
   } else {
     log("  OpenUSB4 no cargado (no aplica o desactivado en este equipo).");
+  }
+
+  hdr("7. Integridad SSV, Wi-Fi Broadcom Zero-SSV y Guardián Post-OTA (estilo OCLP)");
+  var apfsInfo = sh("diskutil apfs list 2>/dev/null | grep -i 'Snapshot Sealed' | head -n 1");
+  if (apfsInfo.toLowerCase().indexOf("yes") !== -1) {
+    log("  Volumen del Sistema (SSV): SELLADO e intacto (Zero-SSV)");
+    addPass("Volumen SSV", "Sealed System Volume intacto (sin parches destructivos en /System)");
+  } else {
+    log("  Volumen del Sistema (SSV): " + (apfsInfo || "No verificado"));
+    addWarn("Volumen SSV", "Snapshot del sistema no aparece como sellado (revisar si hubo parches externos)");
+  }
+
+  if (km.indexOf("IO80211FamilyLegacy") !== -1 || km.indexOf("AirportBrcmFixup") !== -1) {
+    log("  Broadcom Modern Wireless (OCLP Pure-EFI Zero-SSV): activo");
+    addPass("Broadcom Wi-Fi", "Stack OCLP Pure-EFI Zero-SSV cargado");
+  } else {
+    log("  Broadcom Modern Wireless: no aplica (Wi-Fi Intel / Ethernet / otro).");
+  }
+
+  var fm = $.NSFileManager.defaultManager;
+  if (fm.fileExistsAtPath($("/Library/LaunchAgents/local.universal-hackintosh.autopatcher.plist"))) {
+    log("  Guardián Post-OTA: instalado en /Library/LaunchAgents");
+    addPass("Guardián Post-OTA", "LaunchAgent activo (vigila actualizaciones de macOS)");
+  } else {
+    log("  Guardián Post-OTA: aún no instalado (se activa al ejecutar Fase 1 / Fase 2).");
+    addWarn("Guardián Post-OTA", "LaunchAgent aún no instalado", "Ejecutar Fase 2 automática en el instalador");
   }
 
   log("\n====================================================================");

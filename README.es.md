@@ -29,8 +29,23 @@ Descarga los ejecutables listos para usar en **[GitHub Releases](https://github.
 
 | Sistema | Descarga | Qué automatiza en 1 clic |
 |---|---|---|
-| **Windows 10 / 11** | [`OpenCore-Universal-USB-Creator.exe`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-USB-Creator.exe) | Escanea tu hardware (WMI + PCI + HDA/SST + PnP + **DSDT ACPI en vivo** + `powercfg /a`) → compila un **EFI OpenCore 1.0.8 a medida** → valida con `ocvalidate.exe` → genera SMBIOS único (`macserial.exe`) → formatea USB en GPT+FAT32 → descarga **macOS Sequoia 15.8.x** oficial desde Apple → incluye **`Universal Hackintosh Installer.app`** + `machine-profile.json` *(también tiene botón **"Solo Exportar EFI"**)* |
-| **macOS** | [`OpenCore-Universal-Installer-macOS.dmg`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-Installer-macOS.dmg) | App nativa Cocoa/JXA **100 % Zero-Python** **`Universal Hackintosh Installer.app`** (funciona en macOS recién instalado sin Xcode CLT): detecta Fase 1 / Fase 2 / Listo, instala el EFI en el SSD APFS exacto **con guardián de espacio ESP y protegiendo Windows (`EFI/Microsoft`)**, incluye **🔊 Asistente Automático de Audio (`AppleALC` layout-id)**, **🌙 Autoparche S3**, **🖥 Fix EDID RGB (anti tinte verdoso)** y **🩺 Auditoría Universal (`universal-audit.js`)** |
+| **Windows 10 / 11** | [`OpenCore-Universal-USB-Creator.exe`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-USB-Creator.exe) | Escanea tu hardware (WMI + PCI + HDA/SST + PnP + **DSDT ACPI en vivo** + `powercfg /a`) *(o elige entre 8 Presets offline para otra PC)* → compila un **EFI OpenCore 1.0.8 a medida** con `#Revision`, `FirmwareSettingsEntry`, `ControlMsrE2` y `OpenShell` → valida con `ocvalidate.exe` → genera SMBIOS único (`macserial.exe`) → formatea USB en GPT+FAT32 → descarga **Sequoia 15 / Sonoma 14 / Ventura 13** desde Apple con **verificación criptográfica `CNKL` SHA-256 + RSA-2048** → incluye **`Universal Hackintosh Installer.app`** *(también tiene botón **"Solo Exportar EFI"**)* |
+| **macOS** | [`OpenCore-Universal-Installer-macOS.dmg`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-Installer-macOS.dmg) | App nativa Cocoa/JXA **100 % Zero-Python** **`Universal Hackintosh Installer.app`** (funciona en macOS recién instalado sin Xcode CLT): detecta Fase 1 / Fase 2 / Listo, instala el EFI en el SSD APFS exacto **con guardián de espacio ESP y protegiendo Windows (`EFI/Microsoft`)**, activa un **Guardián Post-OTA estilo OCLP**, e incluye **🔊 Asistente Automático de Audio (`AppleALC` layout-id)**, **🌙 Autoparche S3**, **🖥 Fix EDID RGB (anti tinte verdoso)** y **🩺 Auditoría Universal (`universal-audit.js`)** |
+
+---
+
+## ⚖️ Comparativa vs `OpenCorePkg` y `OpenCore-Legacy-Patcher`
+
+| Dimensión | [`OpenCorePkg`](https://github.com/acidanthera/OpenCorePkg) (`1.0.8`) | [`OpenCore-Legacy-Patcher`](https://dortania.github.io/OpenCore-Legacy-Patcher/) (`2.5.1+`) | **OpenCore Universal AutoBuilder (`v2.2.0`)** |
+|---|:---:|:---:|:---:|
+| **Hardware objetivo** | Bootloader genérico (`Sample.plist`) | Solo Macs reales (`Mac-*`) | **PCs Intel 6ª–14ª Gen** (laptops, mini-PCs, desktops) |
+| **Detección y presets** | Manual (`acdtinfo` / SSDTs) | `ioreg` + tabla Apple | **WMI + PCI + HDA/SST + DSDT en vivo + 8 Presets offline** |
+| **Integridad del Recovery** | `macrecovery.py` (`CNKL` + RSA-2048) | Descarga desde macOS | **Port C# nativo `CNKL` + RSA-2048 + Sequoia/Sonoma/Ventura** |
+| **Drivers/Tools UEFI extra** | `FirmwareSettingsEntry`, `ControlMsrE2`, `OpenShell` | Mínimo para Mac | **Incluidos y configurados automáticamente (`PureMinimal`)** |
+| **Wi-Fi Broadcom (14/15)** | No incluido | `AMFIPass` + `LegacyWiFiCompat` + `IOSkywalkFamily` | **Integrado Pure-EFI Zero-SSV (sin romper `/System`)** |
+| **Telemetría de build** | Ninguna | `#Revision` + NVRAM `OCLP-Version` | **`#Revision` + NVRAM `AutoBuilder-Version` / `Profile`** |
+| **Post-instalación / OTA** | Ninguna | App Python ~500 MB + KDK + parcheo SSV | **App Cocoa/JXA Zero-Python (952 KB) + Guardián Post-OTA** |
+| **Intel Xe (11ª–14ª) + TB4** | No soportado | No soportado | **`WhateverXe` (HDMI/HEVC/VP9) + `OpenUSB4` Dual-NHI TB4** |
 
 ---
 

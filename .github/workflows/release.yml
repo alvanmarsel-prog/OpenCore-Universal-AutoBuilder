@@ -43,6 +43,7 @@ jobs:
           test -f "$RES/universal-audit.js"
           test ! -f "$RES/universal-audit.py"
           "$RES/universal-gui-helper.sh" auto-detect
+          "$RES/universal-gui-helper.sh" check-post-ota
           osascript -l JavaScript "$RES/universal-audit.js" "$RES"
           osascript -l JavaScript "$RES/universal-gui-installer.js" "$RES" --smoke-test
           (cd build-macos && zip -ry "Universal-Hackintosh-Installer.app.zip" "Universal Hackintosh Installer.app" >/dev/null)
@@ -66,7 +67,7 @@ jobs:
           name: macos-universal-bundle
           path: dist-macos
 
-      - name: Assemble Universal OpenCore 1.0.8 Library & Official Extra Kexts
+      - name: Assemble Universal OpenCore 1.0.8 Library, OCLP Zero-SSV Kexts & Aux Tools
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -74,7 +75,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $stage = Join-Path $env:RUNNER_TEMP "uni-payload"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-          New-Item -ItemType Directory -Path "$stage/opencore","$stage/acpi","$stage/kexts","$stage/templates","$stage/tools" | Out-Null
+          New-Item -ItemType Directory -Path "$stage/opencore","$stage/opencore/OC/Tools","$stage/acpi","$stage/kexts","$stage/templates","$stage/tools" | Out-Null
 
           Copy-Item -Recurse -Force "engine/opencore/*" "$stage/opencore/"
           Copy-Item -Force "engine/acpi/*.aml" "$stage/acpi/"
@@ -86,11 +87,25 @@ jobs:
 
           $dlTmp = Join-Path $env:RUNNER_TEMP "kext-dl"
           New-Item -ItemType Directory -Force -Path $dlTmp | Out-Null
+          $headers = @{ "User-Agent" = "OpenCoreUniversalAutoBuilderCI"; "Authorization" = "Bearer $env:GH_TOKEN" }
+
+          # 1. Official OpenCorePkg 1.0.8 auxiliary UEFI driver & tools
+          Write-Host "Fetching acidanthera/OpenCorePkg 1.0.8 aux drivers/tools..."
+          $ocRel = Invoke-RestMethod -Uri "https://api.github.com/repos/acidanthera/OpenCorePkg/releases/tags/1.0.8" -Headers $headers
+          $ocAsset = $ocRel.assets | Where-Object { $_.name -eq "OpenCore-1.0.8-RELEASE.zip" } | Select-Object -First 1
+          if (-not $ocAsset) { throw "OpenCore-1.0.8-RELEASE.zip not found in release 1.0.8!" }
+          $ocZip = Join-Path $dlTmp "OpenCore-1.0.8-RELEASE.zip"
+          $ocEx = Join-Path $dlTmp "oc108"
+          Invoke-WebRequest -Uri $ocAsset.browser_download_url -OutFile $ocZip -Headers $headers
+          Expand-Archive -Path $ocZip -DestinationPath $ocEx -Force
+          Copy-Item -Force (Join-Path $ocEx "X64/EFI/OC/Drivers/FirmwareSettingsEntry.efi") "$stage/opencore/OC/Drivers/FirmwareSettingsEntry.efi"
+          Copy-Item -Force (Join-Path $ocEx "X64/EFI/OC/Tools/ControlMsrE2.efi") "$stage/opencore/OC/Tools/ControlMsrE2.efi"
+          Copy-Item -Force (Join-Path $ocEx "X64/EFI/OC/Tools/OpenShell.efi") "$stage/opencore/OC/Tools/OpenShell.efi"
+          Write-Host "  [OK] Bundled FirmwareSettingsEntry.efi, ControlMsrE2.efi, OpenShell.efi"
 
           function Fetch-GitHubKext {
             param([string]$Repo, [string]$AssetRegex, [string[]]$KextNames)
             Write-Host "Fetching $Repo..."
-            $headers = @{ "User-Agent" = "OpenCoreUniversalAutoBuilderCI"; "Authorization" = "Bearer $env:GH_TOKEN" }
             $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
             $asset = $rel.assets | Where-Object { $_.name -match $AssetRegex } | Select-Object -First 1
             if (-not $asset) { throw "No matching release asset for $Repo (regex: $AssetRegex)" }
@@ -109,6 +124,25 @@ jobs:
             }
           }
 
+          function Fetch-OclpKextZip {
+            param([string]$RelPath, [string]$KextName)
+            $oclpSha = "99706657ea97b606f3eb800c0594a24919e940e7"
+            $url = "https://raw.githubusercontent.com/dortania/OpenCore-Legacy-Patcher/$oclpSha/payloads/Kexts/$RelPath"
+            Write-Host "Fetching OCLP payload $RelPath..."
+            $safe = $KextName.Replace(".kext", "")
+            $zipFile = Join-Path $dlTmp "oclp_$safe.zip"
+            $exDir = Join-Path $dlTmp "oclp_$safe"
+            Invoke-WebRequest -Uri $url -OutFile $zipFile -Headers @{ "User-Agent" = "OpenCoreUniversalAutoBuilderCI" }
+            if (Test-Path $exDir) { Remove-Item -Recurse -Force $exDir }
+            Expand-Archive -Path $zipFile -DestinationPath $exDir -Force
+            $found = Get-ChildItem -Path $exDir -Directory -Recurse -Filter $KextName | Where-Object { $_.FullName -notmatch "__MACOSX" -and $_.FullName -notmatch "dSYM" } | Select-Object -First 1
+            if (-not $found) { throw "Required OCLP kext $KextName not found in $RelPath!" }
+            $dst = Join-Path "$stage/kexts" $KextName
+            if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
+            Copy-Item -Recurse -Force $found.FullName $dst
+            Write-Host "  [OK] Bundled OCLP $KextName"
+          }
+
           Fetch-GitHubKext "acidanthera/VirtualSMC" "RELEASE\.zip$" @("SMCSuperIO.kext")
           Fetch-GitHubKext "acidanthera/VoodooPS2" "RELEASE\.zip$" @("VoodooPS2Controller.kext")
           Fetch-GitHubKext "acidanthera/BrcmPatchRAM" "RELEASE\.zip$" @("BrcmFirmwareData.kext", "BrcmPatchRAM3.kext")
@@ -119,6 +153,15 @@ jobs:
           Fetch-GitHubKext "SongXiaoXi/AppleIGC" "\.zip$" @("AppleIGC.kext")
           Fetch-GitHubKext "USBToolBox/kext" "RELEASE\.zip$" @("USBToolBox.kext", "UTBDefault.kext")
           Fetch-GitHubKext "b00t0x/CpuTopologyRebuild" "\.zip$" @("CpuTopologyRebuild.kext")
+
+          # 2. Pinned OCLP Zero-SSV Broadcom Modern Wireless + FeatureUnlock + Innie
+          Fetch-OclpKextZip "Wifi/LegacyWiFiCompat-v1.0.0.zip" "LegacyWiFiCompat.kext"
+          Fetch-OclpKextZip "Wifi/IOSkywalkFamily-v1.2.1.zip" "IOSkywalkFamily.kext"
+          Fetch-OclpKextZip "Wifi/IO80211FamilyLegacy-v1.0.1.zip" "IO80211FamilyLegacy.kext"
+          Fetch-OclpKextZip "Acidanthera/AMFIPass-v1.4.1-RELEASE.zip" "AMFIPass.kext"
+          Fetch-OclpKextZip "Acidanthera/AirportBrcmFixup-v2.2.1-RELEASE.zip" "AirportBrcmFixup.kext"
+          Fetch-OclpKextZip "Acidanthera/FeatureUnlock-v1.1.8-RELEASE.zip" "FeatureUnlock.kext"
+          Fetch-OclpKextZip "Misc/Innie-v1.3.1-RELEASE.zip" "Innie.kext"
 
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::ExtractToDirectory(
@@ -152,6 +195,9 @@ jobs:
           foreach ($req in @(
             "opencore/BOOT/BOOTx64.efi",
             "opencore/OC/OpenCore.efi",
+            "opencore/OC/Drivers/FirmwareSettingsEntry.efi",
+            "opencore/OC/Tools/ControlMsrE2.efi",
+            "opencore/OC/Tools/OpenShell.efi",
             "templates/config-base.plist",
             "hardware-db.json",
             "tools/macserial.exe",
@@ -162,6 +208,14 @@ jobs:
             "kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4",
             "kexts/AppleIGC.kext/Contents/MacOS/AppleIGC",
             "kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents/Info.plist",
+            "kexts/AMFIPass.kext/Contents/MacOS/AMFIPass",
+            "kexts/LegacyWiFiCompat.kext/Contents/MacOS/LegacyWiFiCompat",
+            "kexts/IOSkywalkFamily.kext/Contents/MacOS/IOSkywalkFamily",
+            "kexts/IO80211FamilyLegacy.kext/Contents/MacOS/IO80211FamilyLegacy",
+            "kexts/IO80211FamilyLegacy.kext/Contents/PlugIns/AirPortBrcmNIC.kext/Contents/MacOS/AirPortBrcmNIC",
+            "kexts/AirportBrcmFixup.kext/Contents/MacOS/AirportBrcmFixup",
+            "kexts/FeatureUnlock.kext/Contents/MacOS/FeatureUnlock",
+            "kexts/Innie.kext/Contents/MacOS/Innie",
             "acpi/SSDT-PLUG-DRTNIA.aml",
             "acpi/SSDT-PNLF-PC00.aml",
             "Universal Hackintosh Installer.app/Contents/MacOS/UniversalHackintoshInstaller",
@@ -179,7 +233,7 @@ jobs:
           ) | Out-File -Encoding ascii "SHA256SUMS.txt"
           Get-Content "SHA256SUMS.txt"
 
-      - name: Run Automated C# Self-Test Matrix (10 PCs x 3 Configs = 30 ocvalidate 1.0.8 Checks)
+      - name: Run Automated C# Self-Test Matrix (CNKL + 8 Presets + 12 PCs x 3 = 36 ocvalidate 1.0.8 Checks)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -194,12 +248,12 @@ jobs:
           if (Test-Path "$stOut/self-test-error.txt") { Get-Content "$stOut/self-test-error.txt" }
           if ($p.ExitCode -ne 0) { throw "C# Self-Test Matrix failed with exit code $($p.ExitCode)!" }
           if (-not (Test-Path "$stOut/self-test-report.txt")) { throw "Missing self-test-report.txt!" }
-          if (-not (Select-String -Path "$stOut/self-test-report.txt" -Pattern "ALL 10/10 PROFILES" -Quiet)) {
-            throw "Self-test did not confirm ALL 10/10 PROFILES!"
+          if (-not (Select-String -Path "$stOut/self-test-report.txt" -Pattern "ALL 12/12 PROFILES (36/36 CONFIGS) PASSED" -SimpleMatch -Quiet)) {
+            throw "Self-test did not confirm ALL 12/12 PROFILES (36/36 CONFIGS) PASSED!"
           }
-          Write-Host "[PASS] Automated 10-PC / 30-config CI gate passed with 0 errors!"
+          Write-Host "[PASS] Automated CNKL + 8-Preset + 12-PC / 36-config CI gate passed with 0 errors!"
 
-      - name: Publish Release v2.1.0
+      - name: Publish Release v2.2.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -207,23 +261,22 @@ jobs:
           $ErrorActionPreference = "Stop"
           $exe = "windows-creator/bin/Release/net48/OpenCore-Universal-USB-Creator.exe"
           $dmg = "dist-macos/OpenCore-Universal-Installer-macOS.dmg"
-          $tag = "v2.1.0"
+          $tag = "v2.2.0"
           $notes = @'
-          ## OpenCore Universal AutoBuilder `v2.1.0` — Deep-Audited & CI-Verified 1-Click Release (Intel 6th–14th Gen)
+          ## OpenCore Universal AutoBuilder `v2.2.0` — `OpenCorePkg 1.0.8` + `OCLP` Zero-SSV Engineering Edition
 
-          ### 12 Critical Deep-Audit Fixes in `v2.1.0`
-          1. **Fixed Tiger Lake `Cpuid1Data`/`Cpuid1Mask` boot spoof** (`E5060700000000000000000000000000` / `FFFFFFFF000000000000000000000000`) — mandatory for booting macOS on 11th Gen Intel Tiger Lake CPUs.
-          2. **100% Zero-Python macOS Stage-2 Runtime:** replaced every `python3` dependency in `universal-gui-helper.sh` and replaced `universal-audit.py` with pure built-in macOS JXA + `Foundation` (`universal-audit.js`), eliminating Xcode CLT stub crashes on fresh macOS Sequoia 15 installs.
-          3. **Live Windows ACPI DSDT Scanner (`GetSystemFirmwareTable`):** inspects your real motherboard DSDT directly on Windows for `PC00` vs `PCI0`, `AWAC`+`STAS`, `GPRW(2)`, and `PMCR` instead of guessing by generation.
-          4. **Added `SSDT-PNLF-PC00.aml`** for 11th–14th Gen (`PC00.GFX0`) laptop backlight control alongside `SSDT-PNLF.aml` (`PCI0.GFX0`) for 6th–10th Gen.
-          5. **Fixed `VoodooPS2Controller.kext` on PS/2 laptops:** CI now bundles official `acidanthera/VoodooPS2` with `VoodooInput.kext` intact (while guaranteeing zero duplicate `VoodooInput` on I2C/SMBus laptops).
-          6. **Fixed `config-base.plist` defaults:** `PickerVariant=PureMinimal` (matching bundled theme) and `LauncherOption=Disabled` (prevents UEFI NVRAM pollution from USB boots).
-          7. **Fixed ThinkPad T14 Gen 2 `_WAK -> ZWAK` ACPI patch** (`5F57414B09 -> 5A57414B09`) to properly pair with `SSDT-WAK.aml`.
-          8. **Fixed Windows 11 Intel SST audio codec regex:** matches both `HDAUDIO\` and `INTELAUDIO\FUNC_01&VEN_...` codecs.
-          9. **Fixed AMD Navi 22 (`73DF` RX 6700 XT) classification:** removed from native `WhateverGreen` list into explicit NootRX/spoof warning + expanded Intel Killer AX1650/AX1675 Wi-Fi detection.
-          10. **Smart Multi-SSD EFI Resolution & 100 MB ESP Space Guard:** resolves the real physical disk hosting `/` via APFS Physical Store, cleans Spotlight/Trashes bloat, and verifies free ESP space before touching existing `EFI/OC` (preserving Windows `EFI/Microsoft`).
-          11. **Desktop-safe S3 Auto-Patcher:** guards `pmset -b` behind real battery detection so desktops/mini-PCs never fail Stage 2.
-          12. **Automated CI Self-Test Gate:** every release compiles `OpenCore-Universal-USB-Creator.exe` and runs `--self-test` across **10 real-world PC archetypes (30 generated `config*.plist` files)** validated by **`ocvalidate.exe 1.0.8`** + full `.aml`/`.kext` file-existence & anti-conflict assertions.
+          Brings the strongest architectural mechanisms from **`acidanthera/OpenCorePkg 1.0.8`** and **`dortania/OpenCore-Legacy-Patcher`** directly into our **100% deterministic, Zero-Python, Zero-SSV 1-click PC Hackintosh** pipeline.
+
+          ### What's New in `v2.2.0`
+          - **Native C# `macrecovery` `CNKL` Chunklist + Apple RSA-2048 Verifier (`ChunklistVerifier.cs`):** cryptographically verifies every downloaded `BaseSystem.dmg` chunk against Apple's signed chunklist (exact `Apple_EFI_ROM_public_key_1` modulus & PKCS#1 v1.5 SHA-256) and deletes corrupted images automatically.
+          - **Multi-OS Recovery Selector:** choose **macOS Sequoia 15**, **Sonoma 14**, or **Ventura 13** using official `OpenCorePkg` `boards.json` board-IDs.
+          - **Offline Target PC Presets (8 built-in profiles):** inspired by OCLP's `custom_model` mode — build a bootable USB for any Intel 6th–14th Gen target PC even from an unsupported AMD Ryzen Windows machine.
+          - **OCLP Pure-EFI, Zero-SSV Broadcom Modern Wireless (`Sonoma 14 / Sequoia 15`):** auto-bundles and enables `AMFIPass`, `LegacyWiFiCompat`, `IOSkywalkFamily`, `IO80211FamilyLegacy` (`AirPortBrcmNIC`), `AirportBrcmFixup`, `Kernel -> Block IOSkywalkFamily`, `brcmfx-country=#a`, and `csr-active-config=03080000` without touching `/System`.
+          - **Official `OpenCorePkg 1.0.8` Auxiliary Drivers & Tools:** adds `FirmwareSettingsEntry.efi` (1-click reboot into BIOS), `ControlMsrE2.efi` (CFG Lock checker), and `OpenShell.efi` (hidden behind `Space`).
+          - **OCLP `FeatureUnlock.kext` + `Innie.kext` + Skylake Laptop `AAPL,GfxYTile`:** unlocks AirPlay/Sidecar/Continuity on 6th–9th Gen SMBIOS, fixes internal NVMe icons on `MacPro7,1`, and fixes Skylake laptop framebuffer (`00001659` + `AAPL,GfxYTile`).
+          - **OCLP-Style `#Revision` Dict & NVRAM Build Telemetry:** stamps `AutoBuilder-Version` and `AutoBuilder-Profile` cleanly inside `config.plist` and NVRAM (`4D1FDA02-...`).
+          - **Zero-Python Post-OTA Auto-Patch Watcher (`check-post-ota`):** persists the app to `/Library/Application Support/UniversalHackintosh/` and installs a lightweight LaunchAgent that checks macOS build changes, Metal state, and `/Library/GPUBundles` at login.
+          - **Expanded Automated CI Gate:** verifies `ChunklistVerifier` (SHA-256 + corruption + truncation + RSA-2048 ModPow), all 8 offline presets, and **12 real-world PC archetypes × 3 modes = 36/36 `ocvalidate.exe 1.0.8` configs**.
 
           ### Downloads
           1. **Windows 10/11:** `OpenCore-Universal-USB-Creator.exe`
@@ -233,9 +286,9 @@ jobs:
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $exe $dmg "SHA256SUMS.txt" --clobber
-            gh release edit $tag --title "OpenCore Universal AutoBuilder v2.1.0 (Windows .exe + macOS .dmg)" --notes $notes
+            gh release edit $tag --title "OpenCore Universal AutoBuilder v2.2.0 (Windows .exe + macOS .dmg)" --notes $notes
           } else {
             gh release create $tag $exe $dmg "SHA256SUMS.txt" `
-              --title "OpenCore Universal AutoBuilder v2.1.0 (Windows .exe + macOS .dmg)" `
+              --title "OpenCore Universal AutoBuilder v2.2.0 (Windows .exe + macOS .dmg)" `
               --notes $notes
           }

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Universal Hackintosh Post-Install & Auto-Fix Helper v2.1 (macOS 15 Sequoia)
+# Universal Hackintosh Post-Install & Auto-Fix Helper v2.2 (macOS 13–15 Sequoia)
 # 100% ZERO PYTHON / ZERO Xcode CLT — uses only built-in macOS JXA (osascript),
 # PlistBuddy, diskutil, pmset, defaults, installer, and bundled ocvalidate 1.0.8.
 set -euo pipefail
@@ -130,8 +130,10 @@ cmd_auto_detect() {
   if system_profiler SPAudioDataType 2>/dev/null | grep -q "Output Channels"; then chk_audio=1; fi
   if [[ -f "$STATE_DIR/efi-installed.marker" ]]; then chk_ssd=1; fi
 
-  local int_efi
+  local int_efi ab_ver chk_watcher=0
   int_efi="$(find_internal_efi)"
+  ab_ver="$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:AutoBuilder-Version 2>/dev/null | awk '{print $2}' || true)"
+  [[ -f "/Library/LaunchAgents/local.universal-hackintosh.autopatcher.plist" ]] && chk_watcher=1
 
   local phase="PHASE2" title="Fase 2 detectada — Configuración final e instalación en SSD"
   local desc="Aplica S3 puro, HiDPI, bloqueo de actualizaciones e instala tu EFI personalizado en /dev/$int_efi protegiendo Windows."
@@ -152,6 +154,7 @@ cmd_auto_detect() {
   echo "OS_VER=$os_ver"
   echo "MODEL=$model"
   echo "CPU_BRAND=$cpu_brand"
+  echo "AB_VER=$ab_ver"
   echo "OEM_PACK=$oem_pack"
   echo "CODEC_NAME=$codec_name"
   echo "CUR_LAYOUT=$cur_layout"
@@ -164,6 +167,7 @@ cmd_auto_detect() {
   echo "CHK_HIDPI=$chk_hidpi"
   echo "CHK_TB4=$has_tb4"
   echo "CHK_SSD=$chk_ssd"
+  echo "CHK_WATCHER=$chk_watcher"
   echo "PHASE=$phase"
   echo "PHASE_TITLE=$title"
   echo "PHASE_DESC=$desc"
@@ -384,6 +388,95 @@ JXA
   trap - EXIT
 }
 
+install_post_ota_watcher() {
+  local src_app dst_app plist cur_build
+  src_app="$(cd "$RES_DIR/../.." && pwd)"
+  dst_app="$STATE_DIR/Universal Hackintosh Installer.app"
+  plist="/Library/LaunchAgents/local.universal-hackintosh.autopatcher.plist"
+  cur_build="$(sw_vers -buildVersion 2>/dev/null || echo 'unknown')"
+
+  mkdir -p "$STATE_DIR"
+  if [[ -d "$src_app/Contents/Resources" && "$src_app" != "$dst_app" ]]; then
+    rm -rf "$dst_app"
+    cp -R "$src_app" "$dst_app"
+    chmod +x "$dst_app/Contents/Resources/universal-gui-helper.sh" 2>/dev/null || true
+    ok "App persistida localmente en: $dst_app"
+  fi
+  echo "$cur_build" > "$STATE_DIR/last-patched-build.txt"
+
+  cat << EOF > "$plist"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.universal-hackintosh.autopatcher</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>$dst_app/Contents/Resources/universal-gui-helper.sh</string>
+    <string>check-post-ota</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+EOF
+  chmod 644 "$plist"
+  ok "Guardián Post-OTA estilo OCLP activado (build registrado: $cur_build)."
+}
+
+cmd_check_post_ota() {
+  local need_wex=0 km ab_prof cur_build last_build disp missing_reason=""
+  if [[ -f "$PROFILE_JSON" ]]; then
+    need_wex="$(json_get "$PROFILE_JSON" RequiresGraphicsRootPatch 0)"
+  fi
+  km="$(kmutil showloaded 2>/dev/null || true)"
+  ab_prof="$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:AutoBuilder-Profile 2>/dev/null || true)"
+  if [[ "$km" == *"WhateverXe"* || "$ab_prof" == *"WhateverXe"* ]]; then
+    need_wex=1
+  fi
+
+  if [[ "$need_wex" != "1" ]]; then
+    echo "POST_OTA_OK (no WhateverXe root/bundle patch required)"
+    return 0
+  fi
+
+  cur_build="$(sw_vers -buildVersion 2>/dev/null || echo '')"
+  last_build=""
+  [[ -f "$STATE_DIR/last-patched-build.txt" ]] && last_build="$(tr -d '[:space:]' < "$STATE_DIR/last-patched-build.txt" || true)"
+  disp="$(system_profiler SPDisplaysDataType 2>/dev/null || true)"
+
+  if [[ -n "$last_build" && -n "$cur_build" && "$cur_build" != "$last_build" ]]; then
+    missing_reason="Se detectó una actualización de macOS ($last_build -> $cur_build)."
+  elif [[ "$disp" != *"Metal"* ]]; then
+    missing_reason="La aceleración gráfica Metal no está activa."
+  elif [[ ! -d "/Library/GPUBundles/AppleIntelICLGraphicsVADriver.bundle" ]]; then
+    missing_reason="Falta el bundle QuickSync HEVC + VP9 en /Library/GPUBundles."
+  fi
+
+  if [[ -z "$missing_reason" ]]; then
+    if [[ -n "$cur_build" && -w "$STATE_DIR" ]]; then
+      echo "$cur_build" > "$STATE_DIR/last-patched-build.txt" 2>/dev/null || true
+    fi
+    echo "POST_OTA_OK (build=$cur_build Metal=ON VA=OK)"
+    return 0
+  fi
+
+  echo "POST_OTA_NEEDS_PATCH: $missing_reason"
+  local choice
+  choice="$(/usr/bin/osascript - "$missing_reason" <<'OSA' 2>/dev/null || true
+on run argv
+  set reasonTxt to item 1 of argv
+  set dlg to display dialog "Universal Hackintosh Auto-Patcher detectó que tu sistema necesita re-aplicar los parches de WhateverXe:" & return & return & reasonTxt & return & return & "¿Deseas abrir la app ahora para restaurar Metal + HEVC + VP9 en 1 clic?" buttons {"Más tarde", "Abrir Instalador"} default button "Abrir Instalador" with title "Universal Hackintosh — Guardián Post-OTA" with icon caution
+  return button returned of dlg
+end run
+OSA
+)"
+  if [[ "$choice" == "Abrir Instalador" ]]; then
+    local app_path="$STATE_DIR/Universal Hackintosh Installer.app"
+    [[ -d "$app_path" ]] && open "$app_path" || true
+  fi
+}
+
 cmd_auto_run() {
   local phase
   phase="$(cmd_auto_detect | awk -F= '/^PHASE=/{print $2}')"
@@ -425,6 +518,7 @@ cmd_auto_run() {
     fi
 
     install_efi_to_ssd
+    install_post_ota_watcher
     ok "Fase 1 completada. Apaga por completo y vuelve a encender para arrancar con Metal activo."
     return 0
   fi
@@ -442,6 +536,7 @@ cmd_auto_run() {
   apply_s3_autopatch
   apply_edid_rgb_fix
   install_efi_to_ssd
+  install_post_ota_watcher
   ok "=== FASE 2 UNIVERSAL COMPLETADA CON ÉXITO ==="
 }
 
@@ -533,13 +628,14 @@ cmd_audit() {
 case "${1:-}" in
   auto-detect)        cmd_auto_detect ;;
   auto-run)           cmd_auto_run ;;
+  check-post-ota)     cmd_check_post_ota ;;
   s3-autopatch)       apply_s3_autopatch ;;
   edid-rgb-fix)       apply_edid_rgb_fix ;;
   audio-test)         cmd_audio_test_tone ;;
   audio-next-layout)  cmd_audio_cycle_layout ;;
   audit)              cmd_audit ;;
   *)
-    echo "Uso: $0 {auto-detect|auto-run|s3-autopatch|edid-rgb-fix|audio-test|audio-next-layout|audit}"
+    echo "Uso: $0 {auto-detect|auto-run|check-post-ota|s3-autopatch|edid-rgb-fix|audio-test|audio-next-layout|audit}"
     exit 1
     ;;
 esac

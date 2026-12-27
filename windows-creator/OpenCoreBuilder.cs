@@ -34,12 +34,18 @@ namespace UniversalHackintoshCreator
             Directory.CreateDirectory(kextsOut);
             Directory.CreateDirectory(driversOut);
 
-            // 1. Copy OpenCore 1.0.8 core binaries, drivers, and PureMinimal theme
+            // 1. Copy OpenCore 1.0.8 core binaries, drivers, tools, and PureMinimal theme
             string ocBase = Path.Combine(stagedLibraryRoot, "opencore");
             File.Copy(Path.Combine(ocBase, "BOOT", "BOOTx64.efi"), Path.Combine(bootOut, "BOOTx64.efi"), true);
             File.Copy(Path.Combine(ocBase, "OC", "OpenCore.efi"), Path.Combine(ocOut, "OpenCore.efi"), true);
             CopyDirectory(Path.Combine(ocBase, "OC", "Drivers"), driversOut);
             CopyDirectory(Path.Combine(ocBase, "OC", "Resources"), resourcesOut);
+            string toolsSrc = Path.Combine(ocBase, "OC", "Tools");
+            if (Directory.Exists(toolsSrc))
+            {
+                string toolsOut = Path.Combine(ocOut, "Tools");
+                CopyDirectory(toolsSrc, toolsOut);
+            }
 
             // 2. Select & copy ACPI SSDTs + patches per Dortania / OpenCore 1.0.8 rules
             var acpiLib = Path.Combine(stagedLibraryRoot, "acpi");
@@ -162,7 +168,7 @@ namespace UniversalHackintoshCreator
                 });
             }
 
-            void AddNestedKext(string parentBundle, string relSubBundle, string comment, string minKernel = "", bool enabled = true)
+            void AddNestedKext(string parentBundle, string relSubBundle, string comment, string minKernel = "", bool enabled = true, string maxKernel = "")
             {
                 string fullSub = Path.Combine(kextsOut, parentBundle, relSubBundle.Replace('/', Path.DirectorySeparatorChar));
                 if (!Directory.Exists(fullSub)) return;
@@ -176,7 +182,7 @@ namespace UniversalHackintoshCreator
                     PlistPath = "Contents/Info.plist",
                     Comment = comment,
                     MinKernel = minKernel,
-                    MaxKernel = "",
+                    MaxKernel = maxKernel,
                     Enabled = enabled
                 });
             }
@@ -214,8 +220,12 @@ namespace UniversalHackintoshCreator
             if (profile.HasIntelSstDmic && profile.CpuGeneration == "tigerlake")
                 AddKext("IntelSSTDMIC.kext", "Intel Tiger Lake SST Digital Microphone");
 
-            // Stability & Hybrid CPU
+            // Stability, OCLP FeatureUnlock/Innie & Hybrid CPU
             AddKext("RestrictEvents.kext", "System Settings SIGBUS fix (revpatch=sbvmm, revcpu=0)");
+            if (profile.CpuGeneration == "skylake" || profile.CpuGeneration == "kabylake" || profile.CpuGeneration == "coffeelake")
+                AddKext("FeatureUnlock.kext", "Unlock AirPlay to Mac / Sidecar / Continuity on 6th-9th Gen SMBIOS", "16.0.0");
+            if (profile.RecommendedSmbios == "MacPro7,1" && profile.HasNvme)
+                AddKext("Innie.kext", "Fix internal PCIe NVMe drives showing as external on MacPro7,1");
             if (profile.CpuGeneration == "alderlake" || profile.CpuGeneration == "raptorlake")
                 AddKext("CpuTopologyRebuild.kext", "P-Core / E-Core topology optimization for 12th-14th Gen Intel");
             AddKext("HibernationFixup.kext", "S3 sleep/wake stabilization");
@@ -278,7 +288,20 @@ namespace UniversalHackintoshCreator
 
             // Wi-Fi & Bluetooth
             if (profile.WifiType == "intel")
+            {
                 AddKext("ForbiddenItlwm.kext", $"Intel Wi-Fi ({profile.WifiName})");
+            }
+            else if (profile.WifiType == "broadcom")
+            {
+                // OCLP Pure-EFI, Zero-SSV Modern Wireless stack for macOS Sonoma 14 / Sequoia 15
+                AddKext("AMFIPass.kext", "AMFI bypass for OCLP Modern Wireless (Sonoma/Sequoia)", "23.0.0");
+                AddKext("LegacyWiFiCompat.kext", "OCLP Zero-SSV Modern Wireless bridge (Sonoma/Sequoia)", "23.0.0");
+                AddKext("IOSkywalkFamily.kext", "OCLP IOSkywalkFamily downgrade for Broadcom Wi-Fi", "23.0.0");
+                AddKext("IO80211FamilyLegacy.kext", "OCLP Legacy 802.11 family for Broadcom Wi-Fi", "23.0.0");
+                AddNestedKext("IO80211FamilyLegacy.kext", "Contents/PlugIns/AirPortBrcmNIC.kext", "Broadcom AirPortBrcmNIC Wi-Fi driver", "23.0.0", true, "24.99.99");
+                AddKext("AirportBrcmFixup.kext", "Broadcom Wi-Fi regulatory & PCIe patches", "12.0.0");
+                AddNestedKext("AirportBrcmFixup.kext", "Contents/PlugIns/AirPortBrcmNIC_Injector.kext", "Broadcom Device ID injector", "20.0.0");
+            }
             if (profile.HasIntelBluetooth || profile.WifiType == "intel")
             {
                 AddKext("IntelBluetoothFirmware.kext", "Intel Bluetooth firmware");
@@ -445,7 +468,7 @@ namespace UniversalHackintoshCreator
                     {
                         case "skylake":
                         case "kabylake":
-                            plat = headless ? "03001259" : (p.IsLaptop ? "00001B59" : "00001259");
+                            plat = headless ? "03001259" : (p.IsLaptop ? "00001659" : "00001259");
                             devId = headless ? "12590000" : (p.IsLaptop ? "16590000" : "12590000");
                             break;
                         case "coffeelake":
@@ -466,6 +489,8 @@ namespace UniversalHackintoshCreator
                             gfxProps.Add(("framebuffer-patch-enable", HexData("01000000")));
                             gfxProps.Add(("framebuffer-stolenmem", HexData(stolen)));
                             gfxProps.Add(("framebuffer-fbmem", HexData(fbmem)));
+                            if (p.CpuGeneration == "skylake" && p.IsLaptop)
+                                gfxProps.Add(("AAPL,GfxYTile", HexData("01000000")));
                         }
                     }
                 }
@@ -516,6 +541,22 @@ namespace UniversalHackintoshCreator
             SetDictEntry(bQuirks, "RebuildAppleMemoryMap", new XElement(useMatMemoryMap ? "true" : "false"));
             SetDictEntry(bQuirks, "SyncRuntimePermissions", new XElement(useMatMemoryMap ? "true" : "false"));
             SetDictEntry(bQuirks, "SetupVirtualMap", new XElement("true"));
+
+            // --- Kernel -> Block (OCLP IOSkywalkFamily downgrade for Broadcom Wi-Fi on Sonoma/Sequoia) ---
+            var kBlock = GetArrayValue(kernelDict, "Block");
+            kBlock.RemoveAll();
+            if (p.WifiType == "broadcom")
+            {
+                kBlock.Add(MakeDict(
+                    ("Arch", new XElement("string", "Any")),
+                    ("Comment", new XElement("string", "Allow IOSkywalk Downgrade for Broadcom Modern Wireless (Sonoma/Sequoia)")),
+                    ("Enabled", new XElement("true")),
+                    ("Identifier", new XElement("string", "com.apple.iokit.IOSkywalkFamily")),
+                    ("MaxKernel", new XElement("string", "")),
+                    ("MinKernel", new XElement("string", "23.0.0")),
+                    ("Strategy", new XElement("string", "Exclude"))
+                ));
+            }
 
             // --- Kernel -> Emulate ---
             // CRITICAL:
@@ -607,14 +648,96 @@ namespace UniversalHackintoshCreator
                 args.Add("-sstdmiclayout=1");
             if (p.WifiType == "intel")
                 args.AddRange(new[] { "-btleadv", "-btleadvnodupfilter", "-itlwmlidwake", "-itlawdlamsdurx", "-itlawdlamsdutx", "-itlwmamsdutx" });
+            else if (p.WifiType == "broadcom")
+                args.AddRange(new[] { "brcmfx-country=#a", "-amfipassbeta" });
             if (p.IsLaptop)
                 args.AddRange(new[] { "rtcfx_exclude=80-AB", "-hbfxbeta", "hbfx-ahbm=5" });
             if (mode == ModeKind.SafeVesa)
                 args.Add("-openusb4_off");
 
             SetDictEntry(appleNv, "boot-args", new XElement("string", string.Join(" ", args.Distinct())));
-            // WhateverXe requires AMFI/SIP flags (03080000) for Phase 1/2 userspace VA bundles; WhateverGreen stays SIP enabled (00000000)
-            SetDictEntry(appleNv, "csr-active-config", HexData(isWexMode ? "03080000" : "00000000"));
+            // WhateverXe and OCLP Broadcom Modern Wireless require AMFI/SIP flags (03080000); native WhateverGreen+Intel stays SIP enabled (00000000)
+            SetDictEntry(appleNv, "csr-active-config", HexData((isWexMode || p.WifiType == "broadcom") ? "03080000" : "00000000"));
+
+            // --- OCLP-style #Revision dict & NVRAM Build Telemetry (100% ocvalidate 1.0.8 clean) ---
+            const string OcNvramGuid = "4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102";
+            var ocNv = GetDictValue(nvAdd, OcNvramGuid);
+            SetDictEntry(ocNv, "AutoBuilder-Version", new XElement("string", "2.2.0"));
+            SetDictEntry(ocNv, "AutoBuilder-Profile", new XElement("string", $"{p.CpuGeneration}:{p.GraphicsDriver}"));
+
+            var nvDel = GetDictValue(nvramDict, "Delete");
+            var ocNvDel = GetArrayValue(nvDel, OcNvramGuid);
+            foreach (var delKey in new[] { "AutoBuilder-Version", "AutoBuilder-Profile" })
+            {
+                if (!ocNvDel.Elements("string").Any(e => e.Value == delKey))
+                    ocNvDel.Add(new XElement("string", delKey));
+            }
+
+            SetDictEntry(rootDict, "#Revision", MakeDict(
+                ("AutoBuilder-Version", new XElement("string", "2.2.0")),
+                ("OpenCore-Version", new XElement("string", "1.0.8-RELEASE")),
+                ("Build-Type", new XElement("string", p.BuildType ?? "Built on Target PC")),
+                ("Build-Mode", new XElement("string", mode.ToString())),
+                ("Target-Machine", new XElement("string", $"{p.Manufacturer} {p.Model}")),
+                ("CPU-Generation", new XElement("string", p.CpuGeneration)),
+                ("SMBIOS", new XElement("string", p.RecommendedSmbios)),
+                ("Graphics-Stack", new XElement("string", p.GraphicsDriver)),
+                ("Audio-Codec", new XElement("string", $"{p.AudioCodecName} (alcid={p.AudioLayoutId})")),
+                ("Wifi-Stack", new XElement("string", p.WifiType)),
+                ("Touchpad-Bus", new XElement("string", p.TouchpadBus))
+            ));
+
+            // --- OpenCorePkg 1.0.8 Auxiliary Drivers & Tools (FirmwareSettingsEntry, ControlMsrE2, OpenShell) ---
+            string outOcDir = Path.GetDirectoryName(outPath);
+            var uefiDict = GetDictValue(rootDict, "UEFI");
+            var driversArr = GetArrayValue(uefiDict, "Drivers");
+            if (File.Exists(Path.Combine(outOcDir, "Drivers", "FirmwareSettingsEntry.efi")) &&
+                !driversArr.Elements("dict").Any(d =>
+                    d.Elements("key").Any(k => k.Value == "Path" && k.ElementsAfterSelf().FirstOrDefault()?.Value == "FirmwareSettingsEntry.efi")))
+            {
+                driversArr.Add(MakeDict(
+                    ("Arguments", new XElement("string", "")),
+                    ("Comment", new XElement("string", "Reboot into BIOS/UEFI Firmware Settings")),
+                    ("Enabled", new XElement("true")),
+                    ("HideVerbose", new XElement("false")),
+                    ("LoadEarly", new XElement("false")),
+                    ("Path", new XElement("string", "FirmwareSettingsEntry.efi"))
+                ));
+            }
+
+            var miscDict = GetDictValue(rootDict, "Misc");
+            var toolsArr = GetArrayValue(miscDict, "Tools");
+            toolsArr.RemoveAll();
+            if (File.Exists(Path.Combine(outOcDir, "Tools", "ControlMsrE2.efi")))
+            {
+                toolsArr.Add(MakeDict(
+                    ("Arguments", new XElement("string", "")),
+                    ("Auxiliary", new XElement("true")),
+                    ("Comment", new XElement("string", "Verify/Check BIOS CFG Lock (MSR 0xE2)")),
+                    ("Enabled", new XElement("true")),
+                    ("Flavour", new XElement("string", "Auto")),
+                    ("FullNvramAccess", new XElement("false")),
+                    ("Name", new XElement("string", "Verify CFG Lock (ControlMsrE2)")),
+                    ("Path", new XElement("string", "ControlMsrE2.efi")),
+                    ("RealPath", new XElement("false")),
+                    ("TextMode", new XElement("true"))
+                ));
+            }
+            if (File.Exists(Path.Combine(outOcDir, "Tools", "OpenShell.efi")))
+            {
+                toolsArr.Add(MakeDict(
+                    ("Arguments", new XElement("string", "")),
+                    ("Auxiliary", new XElement("true")),
+                    ("Comment", new XElement("string", "OpenCore UEFI Shell (press Space in picker)")),
+                    ("Enabled", new XElement("true")),
+                    ("Flavour", new XElement("string", "OpenShell:UEFIShell:Shell")),
+                    ("FullNvramAccess", new XElement("false")),
+                    ("Name", new XElement("string", "UEFI Shell")),
+                    ("Path", new XElement("string", "OpenShell.efi")),
+                    ("RealPath", new XElement("false")),
+                    ("TextMode", new XElement("false"))
+                ));
+            }
 
             // --- PlatformInfo -> Generic ---
             var piDict = GetDictValue(rootDict, "PlatformInfo");

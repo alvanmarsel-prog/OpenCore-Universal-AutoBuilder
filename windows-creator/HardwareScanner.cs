@@ -12,7 +12,8 @@ namespace UniversalHackintoshCreator
 {
     public sealed class MachineProfile
     {
-        public string SchemaVersion { get; set; } = "2.1";
+        public string SchemaVersion { get; set; } = "2.2";
+        public string BuildType { get; set; } = "Built on Target PC";
         public string ScannedAt { get; set; } = DateTime.UtcNow.ToString("o");
         public string Manufacturer { get; set; } = "Unknown";
         public string Model { get; set; } = "Unknown";
@@ -737,6 +738,178 @@ namespace UniversalHackintoshCreator
                 p.Notes.Add($"Thunderbolt 4 / USB4 detectado ({string.Join(", ", p.ThunderboltNhiIds)}): se incluirá OpenUSB4.kext parcheado con soporte S3.");
 
             p.CompatibilityLevel = p.Warnings.Count > 0 ? "WARNING" : "COMPATIBLE";
+        }
+    }
+
+    internal sealed class TargetPresetItem
+    {
+        public string Id { get; set; }
+        public string DisplayName { get; set; }
+        public Func<MachineProfile> Factory { get; set; }
+
+        public override string ToString() => DisplayName;
+    }
+
+    internal static class TargetPresets
+    {
+        public static readonly TargetPresetItem[] All =
+        {
+            new TargetPresetItem
+            {
+                Id = "preset_t14g2",
+                DisplayName = "Preset: Lenovo ThinkPad T14 Gen 2 Intel (Tiger Lake + Iris Xe + Dual TB4)",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "LENOVO", Model = "ThinkPad T14 Gen 2 (20W1)", OemPack = "lenovo_thinkpad",
+                    IsLaptop = true, IsThinkPadT14Gen2 = true, CpuName = "11th Gen Intel Core i5/i7 Tiger Lake",
+                    CpuGeneration = "tigerlake", CpuGenerationLabel = "Intel 11ª Gen (Tiger Lake Iris Xe)",
+                    HasIntelIgpu = true, IntelIgpuDevId = "9A49", IntelIgpuName = "Intel Iris Xe Graphics",
+                    AudioCodecId = "10EC0257", AudioCodecName = "Realtek ALC257", AudioLayoutId = 97,
+                    AudioLayoutCandidates = new List<int> { 97, 11, 18, 86, 99 }, HasIntelSstDmic = true,
+                    WifiType = "intel", WifiName = "Intel Wi-Fi 6 AX201", HasIntelBluetooth = true,
+                    EthernetDriver = "IntelMausi.kext", EthernetName = "Intel I219-LM",
+                    TouchpadBus = "smbus_synaptics", TouchpadDetails = "Synaptics SMBus",
+                    HasThunderbolt4Nhi = true, ThunderboltNhiIds = new List<string> { "9A1B", "9A1D" },
+                    HasNvme = true, HasSkHynixPc711 = true, CardReaderType = "realtek"
+                })
+            },
+            new TargetPresetItem
+            {
+                Id = "preset_tgl_laptop",
+                DisplayName = "Preset: Laptop Intel 11ª Gen Tiger Lake (Iris Xe + I2C + Wi-Fi Intel + TB4)",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "Generic", Model = "Tiger Lake Laptop", OemPack = "generic_laptop",
+                    IsLaptop = true, CpuName = "11th Gen Intel Core Tiger Lake",
+                    CpuGeneration = "tigerlake", CpuGenerationLabel = "Intel 11ª Gen (Tiger Lake Iris Xe)",
+                    HasIntelIgpu = true, IntelIgpuDevId = "9A49", IntelIgpuName = "Intel Iris Xe Graphics",
+                    AudioCodecId = "10EC0289", AudioCodecName = "Realtek ALC289", AudioLayoutId = 11,
+                    AudioLayoutCandidates = new List<int> { 11, 15, 21, 28, 87, 99 },
+                    WifiType = "intel", WifiName = "Intel Wi-Fi 6 AX201", HasIntelBluetooth = true,
+                    TouchpadBus = "i2c_hid", TouchpadDetails = "I2C HID Precision Touchpad",
+                    HasThunderbolt4Nhi = true, ThunderboltNhiIds = new List<string> { "9A1B" },
+                    HasNvme = true
+                })
+            },
+            new TargetPresetItem
+            {
+                Id = "preset_cml_icl_laptop",
+                DisplayName = "Preset: Laptop Intel 10ª Gen Comet Lake (UHD 620 + I2C + Wi-Fi Intel)",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "Generic", Model = "Comet Lake Laptop", OemPack = "generic_laptop",
+                    IsLaptop = true, CpuName = "10th Gen Intel Core Comet Lake",
+                    CpuGeneration = "cometlake", CpuGenerationLabel = "Intel 10ª Gen (Comet Lake)",
+                    HasIntelIgpu = true, IntelIgpuDevId = "9B41", IntelIgpuName = "Intel UHD Graphics",
+                    AudioCodecId = "10EC0295", AudioCodecName = "Realtek ALC295", AudioLayoutId = 13,
+                    AudioLayoutCandidates = new List<int> { 13, 1, 3, 14, 15, 21, 22, 28, 77 },
+                    WifiType = "intel", WifiName = "Intel Wi-Fi 6 AX200/AX201", HasIntelBluetooth = true,
+                    EthernetDriver = "IntelMausi.kext", EthernetName = "Intel Gigabit Ethernet",
+                    TouchpadBus = "i2c_hid", TouchpadDetails = "I2C HID Precision Touchpad",
+                    HasNvme = true
+                })
+            },
+            new TargetPresetItem
+            {
+                Id = "preset_cfl_laptop",
+                DisplayName = "Preset: Laptop Intel 8ª/9ª Gen Coffee/Whiskey Lake (UHD 620 + I2C + Wi-Fi Intel)",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "Generic", Model = "Coffee/Whiskey Lake Laptop", OemPack = "generic_laptop",
+                    IsLaptop = true, CpuName = "8th/9th Gen Intel Core Coffee/Whiskey Lake",
+                    CpuGeneration = "coffeelake", CpuGenerationLabel = "Intel 8ª/9ª Gen (Coffee Lake)",
+                    HasIntelIgpu = true, IntelIgpuDevId = "3EA0", IntelIgpuName = "Intel UHD Graphics 620",
+                    AudioCodecId = "10EC0256", AudioCodecName = "Realtek ALC256", AudioLayoutId = 11,
+                    AudioLayoutCandidates = new List<int> { 11, 13, 21, 28, 56, 66, 69, 76, 97 },
+                    WifiType = "intel", WifiName = "Intel Wireless-AC 9560", HasIntelBluetooth = true,
+                    EthernetDriver = "IntelMausi.kext", EthernetName = "Intel Gigabit Ethernet",
+                    TouchpadBus = "i2c_hid", TouchpadDetails = "I2C HID Precision Touchpad",
+                    HasNvme = true
+                })
+            },
+            new TargetPresetItem
+            {
+                Id = "preset_skl_kbl_laptop",
+                DisplayName = "Preset: Laptop Intel 6ª/7ª Gen Skylake/Kaby Lake (HD 520/620 + I2C + Wi-Fi Intel)",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "Generic", Model = "Skylake/Kaby Lake Laptop", OemPack = "generic_laptop",
+                    IsLaptop = true, CpuName = "6th/7th Gen Intel Core Skylake/Kaby Lake",
+                    CpuGeneration = "skylake", CpuGenerationLabel = "Intel 6ª Gen (Skylake)",
+                    HasIntelIgpu = true, IntelIgpuDevId = "1916", IntelIgpuName = "Intel HD Graphics 520",
+                    AudioCodecId = "10EC0255", AudioCodecName = "Realtek ALC255", AudioLayoutId = 11,
+                    AudioLayoutCandidates = new List<int> { 11, 3, 13, 17, 18, 27, 28, 30, 71, 99 },
+                    WifiType = "intel", WifiName = "Intel Dual Band Wireless-AC", HasIntelBluetooth = true,
+                    EthernetDriver = "IntelMausi.kext", EthernetName = "Intel Gigabit Ethernet",
+                    TouchpadBus = "i2c_hid", TouchpadDetails = "I2C HID Precision Touchpad",
+                    HasNvme = true
+                })
+            },
+            new TargetPresetItem
+            {
+                Id = "preset_adl_n_minipc",
+                DisplayName = "Preset: Mini-PC Intel 12ª Gen Alder Lake-N (N95/N100/N305 + WhateverXe + 2.5GbE)",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "Generic", Model = "Alder Lake-N Mini-PC", OemPack = "generic_desktop",
+                    IsLaptop = false, CpuName = "Intel Processor N100/N305 (Alder Lake-N)",
+                    CpuGeneration = "alderlake_n", CpuGenerationLabel = "Intel 12ª Gen (Alder Lake-N / Twin Lake)",
+                    HasIntelIgpu = true, IntelIgpuDevId = "46D1", IntelIgpuName = "Intel UHD Graphics (Alder Lake-N)",
+                    AudioCodecId = "10EC0897", AudioCodecName = "Realtek ALC897", AudioLayoutId = 11,
+                    AudioLayoutCandidates = new List<int> { 11, 12, 13, 21, 23, 66, 69 },
+                    WifiType = "intel", WifiName = "Intel Wi-Fi 6 AX201", HasIntelBluetooth = true,
+                    EthernetDriver = "LucyRTL8125Ethernet.kext", EthernetName = "Realtek 2.5GbE RTL8125",
+                    TouchpadBus = "none", TouchpadDetails = "Desktop/Mini-PC (USB)",
+                    HasNvme = true
+                })
+            },
+            new TargetPresetItem
+            {
+                Id = "preset_adl_rpl_desktop",
+                DisplayName = "Preset: Desktop Intel 12ª–14ª Gen Alder/Raptor Lake + AMD Radeon Navi + 2.5GbE",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "Generic", Model = "Alder/Raptor Lake Desktop", OemPack = "generic_desktop",
+                    IsLaptop = false, CpuName = "12th-14th Gen Intel Core Desktop",
+                    CpuGeneration = "raptorlake", CpuGenerationLabel = "Intel 13ª/14ª Gen (Raptor Lake Híbrido)",
+                    HasIntelIgpu = false, HasSupportedAmdDgpu = true, AmdDgpuDevId = "73FF",
+                    AmdDgpuName = "AMD Radeon RX 6600/6600 XT", AmdDgpuNeedsPikera = true,
+                    AudioCodecId = "10EC0897", AudioCodecName = "Realtek ALC897", AudioLayoutId = 11,
+                    AudioLayoutCandidates = new List<int> { 11, 12, 13, 21, 23, 66, 69 },
+                    WifiType = "intel", WifiName = "Intel Wi-Fi 6E AX210/AX211", HasIntelBluetooth = true,
+                    EthernetDriver = "LucyRTL8125Ethernet.kext", EthernetName = "Realtek 2.5GbE / Intel I225-V",
+                    TouchpadBus = "none", TouchpadDetails = "Desktop (teclado/mouse USB)",
+                    HasNvme = true
+                })
+            },
+            new TargetPresetItem
+            {
+                Id = "preset_cfl_cml_brcm_desktop",
+                DisplayName = "Preset: Desktop Intel 8ª–10ª Gen + AMD Radeon + Broadcom Wi-Fi (OCLP Modern Wireless)",
+                Factory = () => Finalize(new MachineProfile
+                {
+                    Manufacturer = "Generic", Model = "Coffee/Comet Lake Broadcom Desktop", OemPack = "generic_desktop",
+                    IsLaptop = false, CpuName = "8th-10th Gen Intel Core Desktop",
+                    CpuGeneration = "coffeelake", CpuGenerationLabel = "Intel 8ª/9ª Gen (Coffee Lake)",
+                    HasIntelIgpu = true, IntelIgpuDevId = "3E98", IntelIgpuName = "Intel UHD Graphics 630",
+                    HasSupportedAmdDgpu = true, AmdDgpuDevId = "73FF",
+                    AmdDgpuName = "AMD Radeon RX 6600 / Polaris / Vega", AmdDgpuNeedsPikera = true,
+                    AudioCodecId = "10EC1220", AudioCodecName = "Realtek ALC1220", AudioLayoutId = 1,
+                    AudioLayoutCandidates = new List<int> { 1, 2, 3, 5, 7, 11, 13, 15, 16, 21, 27, 28, 29, 34 },
+                    WifiType = "broadcom", WifiName = "Broadcom BCM94360 (Fenvi T919 / DW1560)", HasBroadcomBluetooth = true,
+                    EthernetDriver = "IntelMausi.kext", EthernetName = "Intel I219-V",
+                    TouchpadBus = "none", TouchpadDetails = "Desktop (teclado/mouse USB)",
+                    HasNvme = true
+                })
+            }
+        };
+
+        private static MachineProfile Finalize(MachineProfile p)
+        {
+            p.BuildType = "Built from Target Preset";
+            p.DsdtScanned = false;
+            HardwareScanner.ClassifyCompatibility(p);
+            return p;
         }
     }
 }

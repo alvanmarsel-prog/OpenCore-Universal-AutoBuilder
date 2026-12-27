@@ -30,8 +30,23 @@ Grab the latest ready-to-run executables from **[GitHub Releases](https://github
 
 | OS | Download | What it does in 1 click |
 |---|---|---|
-| **Windows 10 / 11** | [`OpenCore-Universal-USB-Creator.exe`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-USB-Creator.exe) | Scans your exact PC hardware **+ live ACPI DSDT (`GetSystemFirmwareTable`)** → compiles a tailored **OpenCore 1.0.8 EFI** → validates with `ocvalidate.exe` → generates unique SMBIOS (`macserial.exe`) → formats GPT+FAT32 USB → downloads official **macOS Sequoia 15.8.x** from Apple → embeds **`Universal Hackintosh Installer.app`** + `machine-profile.json` *(also includes **"Export EFI Only"**)* |
-| **macOS** | [`OpenCore-Universal-Installer-macOS.dmg`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-Installer-macOS.dmg) | **100% Zero-Python** native Cocoa/JXA app **`Universal Hackintosh Installer.app`** (works on fresh macOS without Xcode CLT): auto-detects Phase 1 / Phase 2 / Ready → installs your EFI to the exact APFS internal SSD **with 100 MB ESP space guard & Windows `EFI/Microsoft` preservation** → includes **🔊 Automatic Audio `layout-id` Cycler**, **🌙 S3 Sleep Auto-Patcher**, **🖥 EDID RGB Fixer** & **🩺 Deep Universal Auditor** |
+| **Windows 10 / 11** | [`OpenCore-Universal-USB-Creator.exe`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-USB-Creator.exe) | Scans your exact PC hardware **+ live ACPI DSDT (`GetSystemFirmwareTable`)** *(or pick from 8 Offline Target PC Presets)* → compiles a tailored **OpenCore 1.0.8 EFI** with `#Revision` telemetry & aux tools → validates with `ocvalidate.exe` → generates unique SMBIOS (`macserial.exe`) → formats GPT+FAT32 USB → downloads **Sequoia 15 / Sonoma 14 / Ventura 13** from Apple with **cryptographic `CNKL` SHA-256 + RSA-2048 verification** → embeds **`Universal Hackintosh Installer.app`** *(also includes **"Export EFI Only"**)* |
+| **macOS** | [`OpenCore-Universal-Installer-macOS.dmg`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-Installer-macOS.dmg) | **100% Zero-Python** native Cocoa/JXA app **`Universal Hackintosh Installer.app`** (works on fresh macOS without Xcode CLT): auto-detects Phase 1 / Phase 2 / Ready → installs your EFI to the exact APFS internal SSD **with 100 MB ESP space guard & Windows `EFI/Microsoft` preservation** → installs a **Zero-Python Post-OTA Auto-Patch Watcher** → includes **🔊 Automatic Audio `layout-id` Cycler**, **🌙 S3 Sleep Auto-Patcher**, **🖥 EDID RGB Fixer** & **🩺 Deep Universal Auditor** |
+
+---
+
+## ⚖️ How We Compare vs `OpenCorePkg` & `OpenCore-Legacy-Patcher`
+
+| Dimension | [`acidanthera/OpenCorePkg`](https://github.com/acidanthera/OpenCorePkg) (`1.0.8`) | [`dortania/OpenCore-Legacy-Patcher`](https://dortania.github.io/OpenCore-Legacy-Patcher/) (`2.5.1+`) | **OpenCore Universal AutoBuilder (`v2.2.0`)** |
+|---|:---:|:---:|:---:|
+| **Target Hardware** | Generic bootloader & tools (`Sample.plist` only) | Genuine Apple Macs only (`Mac-*` board-IDs) | **Universal Intel 6th–14th Gen PCs** (Laptops / Mini-PCs / Desktops) |
+| **Hardware & ACPI Detection** | Manual (`acdtinfo` / hand-built SSDTs) | `ioreg` + static Apple `smbios_data` | **Live Windows WMI + PCI + HDA/SST + DSDT ACPI + 8 Offline Presets** |
+| **Recovery Integrity** | `macrecovery.py` (`CNKL` SHA-256 + Apple RSA-2048) | macOS host downloader | **Native C# `CNKL` SHA-256 + RSA-2048 + Sequoia/Sonoma/Ventura picker** |
+| **UEFI Aux Drivers & Tools** | Ships `FirmwareSettingsEntry`, `ControlMsrE2`, `OpenShell` | Minimal Mac-only set | **Auto-bundled + wired** (`PureMinimal` + BIOS reboot + CFG Lock check + Shell) |
+| **Broadcom Wi-Fi (14/15)** | Not included | `AMFIPass` + `LegacyWiFiCompat` + `IOSkywalkFamily` | **Auto-wired Pure-EFI Zero-SSV** when Broadcom is detected |
+| **Build Telemetry** | None | `#Revision` + NVRAM `OCLP-Version` | **`#Revision` + NVRAM `AutoBuilder-Version` / `AutoBuilder-Profile`** |
+| **Post-Install / Post-OTA** | None | ~500 MB Python app + KDK + SSV root-volume edits | **952 KB Zero-Python Cocoa/JXA `.app` + Zero-SSV + Post-OTA LaunchAgent** |
+| **Intel 11th–14th Gen Xe & TB4** | Not supported | Not supported | **Custom `WhateverXe` (HDMI Audio/HEVC/VP9) + `OpenUSB4` Dual-NHI TB4** |
 
 ---
 
@@ -67,7 +82,7 @@ flowchart LR
 
 ## 💻 Supported Hardware Matrix (Intel 6th – 14th Generation)
 
-Every profile below is **automatically self-tested in CI across 10 real-world PC archetypes in Daily, Install, and Safe-VESA modes (30/30 plists, 0 errors with `ocvalidate 1.0.8` + full `.aml`/`.kext` verification)**:
+Every profile below is **automatically self-tested in CI across `ChunklistVerifier` (CNKL + RSA-2048), 8 offline presets, and 12 real-world PC archetypes in Daily, Install, and Safe-VESA modes (36/36 plists, 0 errors with `ocvalidate 1.0.8` + full `.aml`/`.kext`/`.efi` verification)**:
 
 | Intel Generation | Codename | Graphics Stack | SMBIOS | CPUID / Hybrid Handling |
 |---|---|---|---|---|

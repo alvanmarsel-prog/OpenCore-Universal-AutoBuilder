@@ -49,9 +49,9 @@ cat << 'EOF' > "$APP_DIR/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.1.0</string>
+  <string>2.2.0</string>
   <key>CFBundleVersion</key>
-  <string>2.1.0</string>
+  <string>2.2.0</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -86,7 +86,7 @@ if [[ "$MAKE_DMG" == "1" ]]; then
   rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
   cp -R "$APP_DIR" "$dmg_stage/"
   ln -s /Applications "$dmg_stage/Applications"
-  hdiutil create -volname "Universal Hackintosh Installer v2.0" -srcfolder "$dmg_stage" -ov -format UDZO "$local_dmg" >/dev/null
+  hdiutil create -volname "Universal Hackintosh Installer v2.2" -srcfolder "$dmg_stage" -ov -format UDZO "$local_dmg" >/dev/null
   rm -rf "$dmg_stage"
   echo "[ OK ] DMG generado: $local_dmg"
 fi

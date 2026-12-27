@@ -1,6 +1,6 @@
 // ============================================================================
-//  Universal Hackintosh Installer v2.1 — App Nativa Cocoa (macOS Sequoia)
-//  1-Click Automático + Asistente de Audio (layout-id) + Autoparche S3 + Auditoría
+//  Universal Hackintosh Installer v2.2 — App Nativa Cocoa (macOS 13–15)
+//  1-Click Automático + Audio Cycler + Autoparche S3 + Guardián Post-OTA (Zero-Python)
 // ============================================================================
 ObjC.import("Cocoa");
 ObjC.import("Foundation");
@@ -116,6 +116,7 @@ function run(argv) {
     st.labels.antiupd.stringValue = $(badge(kv.CHK_ANTIUPD === "1", "Bloqueo anti-actualizaciones (anti-Tahoe)"));
     st.labels.tb4.stringValue = $(badge(kv.CHK_TB4 === "1", "Thunderbolt 4 / USB4 (OpenUSB4 — si aplica)"));
     st.labels.ssd.stringValue = $(badge(kv.CHK_SSD === "1", "EFI personalizado en /dev/" + (kv.INTERNAL_EFI || "disk0s1") + " (Windows protegido)"));
+    st.labels.watcher.stringValue = $(badge(kv.CHK_WATCHER === "1", "Guardián Post-OTA estilo OCLP (vigila actualizaciones de macOS)"));
   }
 
   ObjC.registerSubclass({
@@ -174,25 +175,25 @@ function run(argv) {
 
   var ctrl = $.UniversalCtrl.alloc.init;
   var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
-    R(0, 0, 720, 640),
+    R(0, 0, 720, 664),
     $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskClosable | $.NSWindowStyleMaskMiniaturizable,
     $.NSBackingStoreBuffered, false
   );
-  win.title = $("Universal Hackintosh Installer v2.1 — 1-Click Auto-Fix");
+  win.title = $("Universal Hackintosh Installer v2.2 — 1-Click Auto-Fix (Zero-Python)");
   win.center;
   var cv = win.contentView;
 
-  cv.addSubview(makeLabel("Universal Hackintosh Installer v2.1", 24, 594, 672, 26, 18, true, false));
-  st.lblMeta = makeLabel("Detectando hardware...", 24, 572, 672, 18, 11.5, false, true);
+  cv.addSubview(makeLabel("Universal Hackintosh Installer v2.2", 24, 618, 672, 26, 18, true, false));
+  st.lblMeta = makeLabel("Detectando hardware...", 24, 596, 672, 18, 11.5, false, true);
   cv.addSubview(st.lblMeta);
 
-  st.lblPhase = makeLabel("Analizando fase...", 24, 536, 672, 24, 15, true, false);
-  st.lblDesc = makeLabel("", 24, 502, 672, 32, 12, false, true);
+  st.lblPhase = makeLabel("Analizando fase...", 24, 560, 672, 24, 15, true, false);
+  st.lblDesc = makeLabel("", 24, 526, 672, 32, 12, false, true);
   cv.addSubview(st.lblPhase);
   cv.addSubview(st.lblDesc);
 
-  var y = 472;
-  ["accel", "audio", "pmset", "hidpi", "antiupd", "tb4", "ssd"].forEach(function (k) {
+  var y = 496;
+  ["accel", "audio", "pmset", "hidpi", "antiupd", "tb4", "ssd", "watcher"].forEach(function (k) {
     st.labels[k] = makeLabel("⏳  Comprobando...", 28, y, 660, 20, 12.5, false, false);
     cv.addSubview(st.labels[k]);
     y -= 23;

@@ -33,15 +33,30 @@ namespace UniversalHackintoshCreator
 
     internal sealed class MainForm : Form
     {
-        private const string SequoiaBoardId = "Mac-7BA5B2D9E42DDD94";
+        private sealed class MacOsTarget
+        {
+            public string Label { get; set; }
+            public string BoardId { get; set; }
+            public override string ToString() => Label;
+        }
+
+        private static readonly MacOsTarget[] MacOsTargets =
+        {
+            new MacOsTarget { Label = "macOS Sequoia 15 (Recomendado)", BoardId = "Mac-7BA5B2D9E42DDD94" },
+            new MacOsTarget { Label = "macOS Sonoma 14",                BoardId = "Mac-827FAC58A8FDFA22" },
+            new MacOsTarget { Label = "macOS Ventura 13",               BoardId = "Mac-B4831CEBD52A0C4C" }
+        };
+
         private const string GenericMlb = "00000000000000000";
 
+        private ComboBox _cmbTargetMode;
         private Label _lblCompatBadge;
         private TextBox _txtHwSummary;
         private ComboBox _cmbUsb;
         private Button _btnRefresh;
         private CheckBox _chkFormat;
         private CheckBox _chkRecovery;
+        private ComboBox _cmbMacOsVersion;
         private CheckBox _chkSmbios;
         private CheckBox _chkMacApp;
         private Button _btnStart;
@@ -52,16 +67,17 @@ namespace UniversalHackintoshCreator
         private TextBox _txtLog;
 
         private readonly List<UsbDiskInfo> _usbDisks = new List<UsbDiskInfo>();
+        private MachineProfile _liveScannedProfile;
         private MachineProfile _profile;
         private CancellationTokenSource _cts;
         private bool _isRunning;
 
         public MainForm()
         {
-            Text = "Universal Hackintosh USB Creator v2.1 — 1-Click Auto-EFI (OpenCore 1.0.8)";
-            Size = new Size(760, 720);
-            MinimumSize = new Size(760, 720);
-            MaximumSize = new Size(760, 720);
+            Text = "Universal Hackintosh USB Creator v2.2 — 1-Click Auto-EFI (OpenCore 1.0.8 + OCLP)";
+            Size = new Size(760, 756);
+            MinimumSize = new Size(760, 756);
+            MaximumSize = new Size(760, 756);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9.3f, FontStyle.Regular);
             BackColor = Color.FromArgb(245, 247, 251);
@@ -97,7 +113,7 @@ namespace UniversalHackintoshCreator
             };
             header.Controls.Add(new Label
             {
-                Text = "Universal Hackintosh Creator v2.1 — Auto-Detección + DSDT + EFI a Medida",
+                Text = "Universal Hackintosh Creator v2.2 — Auto-Detección + DSDT + OCLP + CNKL",
                 Location = new Point(18, 12),
                 Size = new Size(710, 26),
                 Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
@@ -105,7 +121,7 @@ namespace UniversalHackintoshCreator
             });
             header.Controls.Add(new Label
             {
-                Text = "Intel 6ª–14ª Gen  •  OpenCore 1.0.8  •  WhateverGreen / WhateverXe (Audio HDMI + HEVC + VP9)  •  OpenUSB4 TB4",
+                Text = "Intel 6ª–14ª Gen  •  OpenCore 1.0.8  •  Broadcom Zero-SSV  •  WhateverXe (HDMI/HEVC/VP9)  •  CNKL RSA-2048",
                 Location = new Point(20, 42),
                 Size = new Size(710, 20),
                 Font = new Font("Segoe UI", 9.0f, FontStyle.Regular),
@@ -113,26 +129,38 @@ namespace UniversalHackintoshCreator
             });
             Controls.Add(header);
 
-            // 1. Hardware auto-detection card
+            // 1. Hardware auto-detection + Offline Target Preset card (OCLP custom_model style)
             var grpHw = new GroupBox
             {
-                Text = "1. Hardware detectado automáticamente en esta PC",
+                Text = "1. Equipo destino (Escaneo en vivo o Preset offline para otra PC)",
                 Location = new Point(16, 82),
-                Size = new Size(712, 162),
+                Size = new Size(712, 194),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
+            _cmbTargetMode = new ComboBox
+            {
+                Location = new Point(14, 24),
+                Size = new Size(684, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Segoe UI", 9.0f, FontStyle.Regular)
+            };
+            _cmbTargetMode.Items.Add("[Auto] Esta PC (Escaneo WMI + PCI + DSDT ACPI en vivo)");
+            foreach (var preset in TargetPresets.All)
+                _cmbTargetMode.Items.Add(preset);
+            _cmbTargetMode.SelectedIndex = 0;
+            _cmbTargetMode.SelectedIndexChanged += (s, e) => ApplySelectedTargetProfile();
             _lblCompatBadge = new Label
             {
                 Text = "Analizando hardware...",
-                Location = new Point(14, 24),
+                Location = new Point(14, 54),
                 Size = new Size(684, 22),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(0, 102, 204)
             };
             _txtHwSummary = new TextBox
             {
-                Location = new Point(14, 48),
-                Size = new Size(684, 102),
+                Location = new Point(14, 78),
+                Size = new Size(684, 104),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
@@ -140,6 +168,7 @@ namespace UniversalHackintoshCreator
                 BackColor = Color.White,
                 ForeColor = Color.FromArgb(30, 38, 52)
             };
+            grpHw.Controls.Add(_cmbTargetMode);
             grpHw.Controls.Add(_lblCompatBadge);
             grpHw.Controls.Add(_txtHwSummary);
             Controls.Add(grpHw);
@@ -148,7 +177,7 @@ namespace UniversalHackintoshCreator
             var grpUsb = new GroupBox
             {
                 Text = "2. Selecciona tu memoria USB (solo discos USB externos)",
-                Location = new Point(16, 252),
+                Location = new Point(16, 284),
                 Size = new Size(712, 68),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
@@ -174,9 +203,9 @@ namespace UniversalHackintoshCreator
             // 3. Automatic options
             var grpOpts = new GroupBox
             {
-                Text = "3. Automatización completa (OpenCore 1.0.8 + Dortania + macOS Sequoia)",
-                Location = new Point(16, 328),
-                Size = new Size(712, 124),
+                Text = "3. Automatización completa (OpenCore 1.0.8 + OCLP + CNKL RSA-2048)",
+                Location = new Point(16, 360),
+                Size = new Size(712, 128),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
             _chkFormat = new CheckBox
@@ -187,30 +216,39 @@ namespace UniversalHackintoshCreator
             };
             _chkRecovery = new CheckBox
             {
-                Text = "Descargar macOS Sequoia 15.8.x oficial desde Apple (~750 MB)",
-                Location = new Point(16, 48), Size = new Size(680, 22), Checked = true,
+                Text = "Descargar Recovery oficial + verificar CNKL/RSA-2048:",
+                Location = new Point(16, 50), Size = new Size(390, 22), Checked = true,
                 Font = new Font("Segoe UI", 9.1f, FontStyle.Regular)
             };
+            _cmbMacOsVersion = new ComboBox
+            {
+                Location = new Point(412, 48), Size = new Size(284, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Segoe UI", 9.0f, FontStyle.Regular)
+            };
+            foreach (var os in MacOsTargets) _cmbMacOsVersion.Items.Add(os);
+            _cmbMacOsVersion.SelectedIndex = 0;
+            _chkRecovery.CheckedChanged += (s, e) => _cmbMacOsVersion.Enabled = _chkRecovery.Checked;
             _chkSmbios = new CheckBox
             {
-                Text = "Generar SMBIOS único automáticamente (macserial.exe) + validar con ocvalidate 1.0.8",
-                Location = new Point(16, 72), Size = new Size(680, 22), Checked = true,
+                Text = "Generar SMBIOS único (macserial.exe) + #Revision + validar con ocvalidate 1.0.8",
+                Location = new Point(16, 76), Size = new Size(680, 22), Checked = true,
                 Font = new Font("Segoe UI", 9.1f, FontStyle.Regular)
             };
             _chkMacApp = new CheckBox
             {
-                Text = "Incluir app nativa 'Universal Hackintosh Installer.app' + machine-profile.json en el USB",
-                Location = new Point(16, 96), Size = new Size(680, 22), Checked = true,
+                Text = "Incluir app Zero-Python 'Universal Hackintosh Installer.app' v2.2 + Guardián Post-OTA",
+                Location = new Point(16, 100), Size = new Size(680, 22), Checked = true,
                 Font = new Font("Segoe UI", 9.1f, FontStyle.Regular)
             };
-            grpOpts.Controls.AddRange(new Control[] { _chkFormat, _chkRecovery, _chkSmbios, _chkMacApp });
+            grpOpts.Controls.AddRange(new Control[] { _chkFormat, _chkRecovery, _cmbMacOsVersion, _chkSmbios, _chkMacApp });
             Controls.Add(grpOpts);
 
             // Action buttons
             _btnStart = new Button
             {
                 Text = "Crear USB Universal Personalizado (1 Clic)",
-                Location = new Point(16, 462),
+                Location = new Point(16, 498),
                 Size = new Size(412, 42),
                 BackColor = Color.FromArgb(0, 112, 210),
                 ForeColor = Color.White,
@@ -224,7 +262,7 @@ namespace UniversalHackintoshCreator
             _btnExportEfi = new Button
             {
                 Text = "Solo Exportar EFI",
-                Location = new Point(438, 462),
+                Location = new Point(438, 498),
                 Size = new Size(162, 42),
                 Font = new Font("Segoe UI", 9.3f, FontStyle.Bold)
             };
@@ -233,7 +271,7 @@ namespace UniversalHackintoshCreator
             _btnCancel = new Button
             {
                 Text = "Cancelar",
-                Location = new Point(610, 462),
+                Location = new Point(610, 498),
                 Size = new Size(118, 42),
                 Enabled = false
             };
@@ -243,21 +281,21 @@ namespace UniversalHackintoshCreator
 
             _lblStatus = new Label
             {
-                Text = "Listo. Conecta tu USB y pulsa el botón azul para generar tu EFI y USB personalizado.",
-                Location = new Point(16, 512),
+                Text = "Listo. Conecta tu USB o elige un preset offline y pulsa el botón azul.",
+                Location = new Point(16, 548),
                 Size = new Size(712, 20),
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(35, 45, 65)
             };
             _progressBar = new ProgressBar
             {
-                Location = new Point(16, 534),
+                Location = new Point(16, 570),
                 Size = new Size(712, 18),
                 Minimum = 0, Maximum = 100
             };
             _txtLog = new TextBox
             {
-                Location = new Point(16, 560),
+                Location = new Point(16, 596),
                 Size = new Size(712, 112),
                 Multiline = true,
                 ReadOnly = true,
@@ -271,12 +309,28 @@ namespace UniversalHackintoshCreator
 
         private void ScanHardwareAndPopulateUi()
         {
-            _profile = HardwareScanner.ScanThisMachine(Log);
+            _liveScannedProfile = HardwareScanner.ScanThisMachine(Log);
+            ApplySelectedTargetProfile();
+        }
+
+        private void ApplySelectedTargetProfile()
+        {
+            if (_cmbTargetMode != null && _cmbTargetMode.SelectedIndex > 0 &&
+                _cmbTargetMode.SelectedItem is TargetPresetItem preset)
+            {
+                _profile = preset.Factory();
+                Log($"[MODO PRESET] Usando perfil offline: {preset.DisplayName}");
+            }
+            else
+            {
+                _profile = _liveScannedProfile ?? HardwareScanner.ScanThisMachine(Log);
+            }
+
             var sb = new StringBuilder();
-            sb.AppendLine($"Equipo     : {_profile.Manufacturer} {_profile.Model} ({(_profile.IsLaptop ? "Laptop" : "Desktop/Mini-PC")}) [Pack: {_profile.OemPack}]");
+            sb.AppendLine($"Origen     : {_profile.BuildType} | Equipo: {_profile.Manufacturer} {_profile.Model} [Pack: {_profile.OemPack}]");
             sb.AppendLine($"Procesador : {_profile.CpuName} -> {_profile.CpuGenerationLabel} | SMBIOS: {_profile.RecommendedSmbios}");
             sb.AppendLine($"Gráficos   : {_profile.GraphicsDriver} | Intel iGPU: {(_profile.HasIntelIgpu ? _profile.IntelIgpuName : "No")} | AMD: {(_profile.HasSupportedAmdDgpu ? _profile.AmdDgpuName : "No")}");
-            sb.AppendLine($"Audio/Red  : {_profile.AudioCodecName} (layout={_profile.AudioLayoutId}) | Wi-Fi: {_profile.WifiType} | LAN: {_profile.EthernetDriver}");
+            sb.AppendLine($"Audio/Red  : {_profile.AudioCodecName} (alcid={_profile.AudioLayoutId}) | Wi-Fi: {_profile.WifiType} | LAN: {_profile.EthernetDriver}");
             sb.AppendLine($"Periféricos: Touchpad={_profile.TouchpadBus} | TB4/USB4={(_profile.HasThunderbolt4Nhi ? "OpenUSB4 Activo" : "No")} | S3 BIOS={(_profile.SupportsS3Sleep ? "Sí" : "Solo S0ix")}");
             foreach (var n in _profile.Notes) sb.AppendLine($"  [INFO] {n}");
             foreach (var w in _profile.Warnings) sb.AppendLine($"  [AVISO] {w}");
@@ -294,9 +348,10 @@ namespace UniversalHackintoshCreator
             }
             else
             {
-                _lblCompatBadge.Text = "❌ CPU NO SOPORTADO AUTOMÁTICAMENTE (requiere Intel 6ª–14ª Gen)";
+                _lblCompatBadge.Text = "❌ CPU NO SOPORTADO EN ESTA PC — Elige un Preset offline arriba si creas el USB para otro equipo";
                 _lblCompatBadge.ForeColor = Color.FromArgb(190, 30, 30);
             }
+            SetUiEnabled(!_isRunning);
         }
 
         private void Log(string msg)
@@ -316,10 +371,12 @@ namespace UniversalHackintoshCreator
         {
             if (InvokeRequired) { BeginInvoke(new Action<bool>(SetUiEnabled), en); return; }
             _isRunning = !en;
+            if (_cmbTargetMode != null) _cmbTargetMode.Enabled = en;
             _cmbUsb.Enabled = en;
             _btnRefresh.Enabled = en;
             _chkFormat.Enabled = en;
             _chkRecovery.Enabled = en;
+            if (_cmbMacOsVersion != null) _cmbMacOsVersion.Enabled = en && _chkRecovery.Checked;
             _chkSmbios.Enabled = en;
             _chkMacApp.Enabled = en;
             bool okCpu = _profile != null && _profile.CompatibilityLevel != "UNSUPPORTED";
@@ -500,8 +557,9 @@ namespace UniversalHackintoshCreator
 
                 if (!exportOnly && _chkRecovery.Checked)
                 {
-                    SetProgress(55, "Paso 5/5: Descargando macOS Sequoia 15.8.x desde Apple...");
-                    await DownloadSequoiaRecoveryAsync(targetRoot, ct);
+                    var selectedOs = (_cmbMacOsVersion?.SelectedItem as MacOsTarget) ?? MacOsTargets[0];
+                    SetProgress(55, $"Paso 5/5: Descargando {selectedOs.Label} desde Apple...");
+                    await DownloadMacRecoveryAsync(targetRoot, selectedOs.BoardId, selectedOs.Label, ct);
                 }
 
                 SetProgress(100, "¡COMPLETADO CON ÉXITO!");
@@ -579,7 +637,7 @@ namespace UniversalHackintoshCreator
             return BitConverter.ToString(b).Replace("-", "").Substring(0, chars);
         }
 
-        private async Task DownloadSequoiaRecoveryAsync(string usbRoot, CancellationToken ct)
+        private async Task DownloadMacRecoveryAsync(string usbRoot, string boardId, string osLabel, CancellationToken ct)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
             string cookie = await Task.Run(() =>
@@ -598,7 +656,7 @@ namespace UniversalHackintoshCreator
 
             var info = await Task.Run(() =>
             {
-                byte[] body = Encoding.ASCII.GetBytes($"cid={RandomHexUpper(16)}\nsn={GenericMlb}\nbid={SequoiaBoardId}\nk={RandomHexUpper(64)}\nfg={RandomHexUpper(64)}\nos=latest");
+                byte[] body = Encoding.ASCII.GetBytes($"cid={RandomHexUpper(16)}\nsn={GenericMlb}\nbid={boardId}\nk={RandomHexUpper(64)}\nfg={RandomHexUpper(64)}\nos=latest");
                 var req = (HttpWebRequest)WebRequest.Create("http://osrecovery.apple.com/InstallationPayload/RecoveryImage");
                 req.Method = "POST";
                 req.UserAgent = "InternetRecovery/1.0";
@@ -622,9 +680,33 @@ namespace UniversalHackintoshCreator
 
             string bootDir = Path.Combine(usbRoot, "com.apple.recovery.boot");
             Directory.CreateDirectory(bootDir);
-            await DownloadFileAsync(info["CU"], info["CT"], Path.Combine(bootDir, "BaseSystem.chunklist"), 56, 58, ct);
-            await DownloadFileAsync(info["AU"], info["AT"], Path.Combine(bootDir, "BaseSystem.dmg"), 58, 99, ct);
-            Log("[OK] macOS Sequoia 15.8.x Recovery descargado.");
+            string chunklistPath = Path.Combine(bootDir, "BaseSystem.chunklist");
+            string dmgPath = Path.Combine(bootDir, "BaseSystem.dmg");
+
+            await DownloadFileAsync(info["CU"], info["CT"], chunklistPath, 56, 58, ct);
+            await DownloadFileAsync(info["AU"], info["AT"], dmgPath, 58, 92, ct);
+
+            SetProgress(93, $"Verificando firma RSA-2048 y bloques SHA-256 (CNKL) de {osLabel}...");
+            try
+            {
+                await Task.Run(() => ChunklistVerifier.Verify(
+                    dmgPath,
+                    chunklistPath,
+                    requireAppleRsaSignature: true,
+                    onChunkVerified: (i, total) =>
+                    {
+                        if (i == total || i % 4 == 0)
+                            SetProgress(93 + (int)(6.0 * i / Math.Max(1, total)),
+                                $"Verificando integridad CNKL/SHA-256: bloque {i}/{total}...");
+                    }), ct);
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(dmgPath)) File.Delete(dmgPath); } catch { }
+                throw new Exception($"La verificación criptográfica CNKL/RSA-2048 de Apple detectó una descarga corrupta ({osLabel}) y eliminó BaseSystem.dmg para evitar fallos en la instalación.\n\nDetalle: {ex.Message}", ex);
+            }
+
+            Log($"[OK] {osLabel} Recovery descargado y verificado (CNKL RSA-2048 + SHA-256 100 % válido).");
         }
 
         private async Task DownloadFileAsync(string url, string token, string destPath, int pctStart, int pctEnd, CancellationToken ct)
@@ -667,7 +749,22 @@ namespace UniversalHackintoshCreator
             Directory.CreateDirectory(outDir);
             var report = new StringBuilder();
             void LogLine(string s) { Console.WriteLine(s); report.AppendLine(s); }
-            LogLine("=== OpenCore Universal AutoBuilder C# Self-Test Matrix (10 PCs x 3 Configs = 30 Plists) ===");
+            LogLine("=== OpenCore Universal AutoBuilder v2.2 C# Self-Test Matrix (CNKL + 8 Presets + 12 PCs x 3 = 36 Plists) ===");
+
+            // 0. Cryptographic CNKL chunklist + RSA-2048 ModPow self-test
+            ChunklistVerifier.RunSelfTest(LogLine);
+
+            // 0b. Verify all 8 Offline Target Presets instantiate cleanly
+            if (TargetPresets.All.Length != 8)
+                throw new Exception($"FAIL: esperaba 8 TargetPresets, hay {TargetPresets.All.Length}");
+            foreach (var preset in TargetPresets.All)
+            {
+                var pr = preset.Factory();
+                if (pr.BuildType != "Built from Target Preset" || pr.CompatibilityLevel == "UNSUPPORTED")
+                    throw new Exception($"FAIL Preset {preset.Id}: BuildType={pr.BuildType} Compat={pr.CompatibilityLevel}");
+            }
+            LogLine($"[PASS] All {TargetPresets.All.Length}/8 Offline Target Presets verified.");
+
             var testProfiles = new[]
             {
                 new MachineProfile { Manufacturer="Dell Inc.", Model="Latitude 7470", OemPack="dell", IsLaptop=true, CpuGeneration="skylake", CpuGenerationLabel="Skylake", HasIntelIgpu=true, IntelIgpuDevId="1916", HasUnsupportedDgpu=true, UnsupportedDgpuName="NVIDIA 940MX", AudioCodecId="10EC0293", AudioCodecName="ALC293", AudioLayoutId=11, WifiType="intel", EthernetDriver="IntelMausi.kext", TouchpadBus="i2c_hid", HasNvme=true, DsdtScanned=true, DsdtHasPc00=false, DsdtHasAwac=false, DsdtHasGprw=true },
@@ -679,11 +776,17 @@ namespace UniversalHackintoshCreator
                 new MachineProfile { Manufacturer="Dell Inc.", Model="XPS 13 9310", OemPack="dell", IsLaptop=true, CpuGeneration="tigerlake", CpuGenerationLabel="Tiger Lake", HasIntelIgpu=true, IntelIgpuDevId="9A49", HasUnsupportedDgpu=true, UnsupportedDgpuName="NVIDIA MX450", AudioCodecId="10EC0289", AudioCodecName="ALC289", AudioLayoutId=11, WifiType="intel", TouchpadBus="i2c_hid", HasThunderbolt4Nhi=true, ThunderboltNhiIds=new List<string>{"9A1B"}, HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true },
                 new MachineProfile { Manufacturer="ASUS", Model="ROG Z590", OemPack="asus", IsLaptop=false, CpuGeneration="rocketlake", CpuGenerationLabel="Rocket Lake", HasIntelIgpu=false, HasSupportedAmdDgpu=true, AmdDgpuDevId="73BF", AmdDgpuNeedsPikera=true, AudioCodecId="10EC1220", AudioCodecName="ALC1220", AudioLayoutId=1, WifiType="intel", EthernetDriver="AppleIGC.kext", TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true },
                 new MachineProfile { Manufacturer="Beelink", Model="EQ12 N100", OemPack="generic_desktop", IsLaptop=false, CpuGeneration="alderlake_n", CpuGenerationLabel="Alder Lake-N", HasIntelIgpu=true, IntelIgpuDevId="46D1", AudioCodecId="10EC0897", AudioCodecName="ALC897", AudioLayoutId=11, WifiType="intel", EthernetDriver="LucyRTL8125Ethernet.kext", TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true },
-                new MachineProfile { Manufacturer="MSI", Model="PRO Z790-A", OemPack="generic_desktop", IsLaptop=false, CpuGeneration="raptorlake", CpuGenerationLabel="Raptor Lake", HasIntelIgpu=false, HasSupportedAmdDgpu=true, AmdDgpuDevId="73FF", AmdDgpuNeedsPikera=true, AudioCodecId="10EC0897", AudioCodecName="ALC897", AudioLayoutId=11, WifiType="intel", EthernetDriver="LucyRTL8125Ethernet.kext", HasThunderbolt4Nhi=true, ThunderboltNhiIds=new List<string>{"A73E"}, TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true }
+                new MachineProfile { Manufacturer="MSI", Model="PRO Z790-A", OemPack="generic_desktop", IsLaptop=false, CpuGeneration="raptorlake", CpuGenerationLabel="Raptor Lake", HasIntelIgpu=false, HasSupportedAmdDgpu=true, AmdDgpuDevId="73FF", AmdDgpuNeedsPikera=true, AudioCodecId="10EC0897", AudioCodecName="ALC897", AudioLayoutId=11, WifiType="intel", EthernetDriver="LucyRTL8125Ethernet.kext", HasThunderbolt4Nhi=true, ThunderboltNhiIds=new List<string>{"A73E"}, TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true },
+                new MachineProfile { Manufacturer="HP", Model="Spectre x360 14 (Alder Lake)", OemPack="hp", IsLaptop=true, IsHpLaptop=true, CpuGeneration="alderlake", CpuGenerationLabel="Alder Lake Hybrid", HasIntelIgpu=true, IntelIgpuDevId="46A6", AudioCodecId="10EC0287", AudioCodecName="ALC287", AudioLayoutId=21, WifiType="intel", HasIntelBluetooth=true, TouchpadBus="i2c_hid", HasThunderbolt4Nhi=true, ThunderboltNhiIds=new List<string>{"463E"}, HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true, DsdtHasGprw=true },
+                new MachineProfile { Manufacturer="ASRock", Model="Z790 Steel Legend (Fenvi T919)", OemPack="generic_desktop", IsLaptop=false, CpuGeneration="raptorlake", CpuGenerationLabel="Raptor Lake", HasIntelIgpu=false, HasSupportedAmdDgpu=true, AmdDgpuDevId="73BF", AmdDgpuNeedsPikera=true, AudioCodecId="10EC1220", AudioCodecName="ALC1220", AudioLayoutId=1, WifiType="broadcom", HasBroadcomBluetooth=true, EthernetDriver="LucyRTL8125Ethernet.kext", TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true }
             };
 
             string macserial = Path.Combine(stagedLibDir, "tools", "macserial.exe");
             string ocval = Path.Combine(stagedLibDir, "tools", "ocvalidate.exe");
+            bool expectFwSettings = File.Exists(Path.Combine(stagedLibDir, "opencore", "OC", "Drivers", "FirmwareSettingsEntry.efi"));
+            bool expectControlMsr = File.Exists(Path.Combine(stagedLibDir, "opencore", "OC", "Tools", "ControlMsrE2.efi"));
+            bool expectOpenShell = File.Exists(Path.Combine(stagedLibDir, "opencore", "OC", "Tools", "OpenShell.efi"));
+
             int idx = 0;
             foreach (var prof in testProfiles)
             {
@@ -699,7 +802,7 @@ namespace UniversalHackintoshCreator
                     throw new Exception($"FAIL {prof.Model}: Both WhateverXe and WhateverGreen present!");
                 if (prof.CpuGeneration == "tigerlake" && !xml.Contains("5QYHAAAAAAAAAAAAAAAAAA=="))
                     throw new Exception($"FAIL {prof.Model}: Missing Tiger Lake Ice Lake Cpuid1Data (E5060700...)!");
-                if ((prof.CpuGeneration == "rocketlake" || prof.CpuGeneration == "alderlake_n" || prof.CpuGeneration == "raptorlake") && !xml.Contains("VQYKAAAAAAAAAAAAAAAAAA=="))
+                if ((prof.CpuGeneration == "rocketlake" || prof.CpuGeneration == "alderlake_n" || prof.CpuGeneration == "alderlake" || prof.CpuGeneration == "raptorlake") && !xml.Contains("VQYKAAAAAAAAAAAAAAAAAA=="))
                     throw new Exception($"FAIL {prof.Model}: Missing Comet Lake Cpuid1Data (55060A00...)!");
                 if (!xml.Contains($"alcid={prof.AudioLayoutId}"))
                     throw new Exception($"FAIL {prof.Model}: Missing alcid={prof.AudioLayoutId} in boot-args!");
@@ -709,6 +812,47 @@ namespace UniversalHackintoshCreator
                     throw new Exception($"FAIL {prof.Model}: Missing _WAK -> ZWAK ACPI patch for SSDT-WAK.aml!");
                 if (!xml.Contains("<string>PureMinimal</string>"))
                     throw new Exception($"FAIL {prof.Model}: PickerVariant is not PureMinimal!");
+
+                // v2.2 OCLP #Revision & NVRAM Telemetry assertions
+                if (!xml.Contains("<key>#Revision</key>") || !xml.Contains("<key>AutoBuilder-Version</key>") || !xml.Contains("<string>2.2.0</string>"))
+                    throw new Exception($"FAIL {prof.Model}: Missing #Revision or AutoBuilder-Version 2.2.0!");
+
+                // Skylake laptop framebuffer (00001659) + AAPL,GfxYTile + FeatureUnlock
+                if (prof.CpuGeneration == "skylake" && prof.IsLaptop)
+                {
+                    if (!xml.Contains("<key>AAPL,GfxYTile</key>"))
+                        throw new Exception($"FAIL {prof.Model}: Missing AAPL,GfxYTile on Skylake laptop!");
+                    if (!xml.Contains("AAAWWQ==")) // 00001659 in Base64
+                        throw new Exception($"FAIL {prof.Model}: Skylake laptop AAPL,ig-platform-id is not 00001659!");
+                    if (!xml.Contains("FeatureUnlock.kext"))
+                        throw new Exception($"FAIL {prof.Model}: Missing FeatureUnlock.kext on Skylake!");
+                }
+
+                // OCLP Broadcom Modern Wireless Zero-SSV stack assertions
+                if (prof.WifiType == "broadcom")
+                {
+                    foreach (var reqBrcm in new[] {
+                        "AMFIPass.kext", "LegacyWiFiCompat.kext", "IOSkywalkFamily.kext",
+                        "IO80211FamilyLegacy.kext", "AirPortBrcmNIC.kext", "AirportBrcmFixup.kext",
+                        "com.apple.iokit.IOSkywalkFamily", "brcmfx-country=#a", "AwgAAA=="
+                    })
+                    {
+                        if (!xml.Contains(reqBrcm))
+                            throw new Exception($"FAIL {prof.Model}: Broadcom Modern Wireless missing '{reqBrcm}'!");
+                    }
+                }
+
+                // Innie.kext on MacPro7,1 with NVMe
+                if (prof.RecommendedSmbios == "MacPro7,1" && prof.HasNvme && !xml.Contains("Innie.kext"))
+                    throw new Exception($"FAIL {prof.Model}: Missing Innie.kext on MacPro7,1 with NVMe!");
+
+                // OpenCorePkg 1.0.8 auxiliary driver & tools existence
+                if (expectFwSettings && (!File.Exists(Path.Combine(efiDir, "OC", "Drivers", "FirmwareSettingsEntry.efi")) || !xml.Contains("FirmwareSettingsEntry.efi")))
+                    throw new Exception($"FAIL {prof.Model}: FirmwareSettingsEntry.efi missing from EFI/OC/Drivers or config!");
+                if (expectControlMsr && (!File.Exists(Path.Combine(efiDir, "OC", "Tools", "ControlMsrE2.efi")) || !xml.Contains("ControlMsrE2.efi")))
+                    throw new Exception($"FAIL {prof.Model}: ControlMsrE2.efi missing from EFI/OC/Tools or config!");
+                if (expectOpenShell && (!File.Exists(Path.Combine(efiDir, "OC", "Tools", "OpenShell.efi")) || !xml.Contains("OpenShell.efi")))
+                    throw new Exception($"FAIL {prof.Model}: OpenShell.efi missing from EFI/OC/Tools or config!");
 
                 var doc = System.Xml.Linq.XDocument.Load(cfgPath);
                 var rootDict = doc.Root.Element("dict");
@@ -737,9 +881,9 @@ namespace UniversalHackintoshCreator
                 if (voodooInputCount > 1)
                     throw new Exception($"FAIL {prof.Model}: Duplicate VoodooInput.kext ({voodooInputCount})!");
 
-                LogLine($"[PASS {idx}/10] {prof.Manufacturer} {prof.Model} ({prof.CpuGeneration}, {prof.RecommendedSmbios}, {prof.GraphicsDriver}) — 3/3 ocvalidate + all files verified!");
+                LogLine($"[PASS {idx}/12] {prof.Manufacturer} {prof.Model} ({prof.CpuGeneration}, {prof.RecommendedSmbios}, {prof.GraphicsDriver}, Wi-Fi={prof.WifiType}) — 3/3 ocvalidate + all files verified!");
             }
-            LogLine("ALL 10/10 PROFILES (30/30 CONFIGS) PASSED C# SELF-TEST!");
+            LogLine("ALL 12/12 PROFILES (36/36 CONFIGS) PASSED C# SELF-TEST!");
             File.WriteAllText(Path.Combine(outDir, "self-test-report.txt"), report.ToString(), new UTF8Encoding(false));
             return 0;
         }
