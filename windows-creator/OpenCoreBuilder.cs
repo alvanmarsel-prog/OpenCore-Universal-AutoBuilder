@@ -476,6 +476,19 @@ namespace UniversalHackintoshCreator
                 ));
             }
 
+            // --- Booter -> Quirks (strict Dortania per-generation matrix!) ---
+            var booterDict = GetDictValue(rootDict, "Booter");
+            var bQuirks = GetDictValue(booterDict, "Quirks");
+            bool isLegacyGen = p.CpuGeneration == "skylake" || p.CpuGeneration == "kabylake" || p.CpuGeneration == "coffeelake";
+            bool isTgl = p.CpuGeneration == "tigerlake";
+            bool useMatMemoryMap = !isLegacyGen && !isTgl; // 10th Gen Comet/Ice Lake + 11th-14th Gen Rocket/Alder/Raptor Lake
+            SetDictEntry(bQuirks, "DevirtualiseMmio", new XElement(useMatMemoryMap ? "true" : "false"));
+            SetDictEntry(bQuirks, "ProtectUefiServices", new XElement(!isLegacyGen ? "true" : "false"));
+            SetDictEntry(bQuirks, "EnableWriteUnprotector", new XElement(useMatMemoryMap ? "false" : "true"));
+            SetDictEntry(bQuirks, "RebuildAppleMemoryMap", new XElement(useMatMemoryMap ? "true" : "false"));
+            SetDictEntry(bQuirks, "SyncRuntimePermissions", new XElement(useMatMemoryMap ? "true" : "false"));
+            SetDictEntry(bQuirks, "SetupVirtualMap", new XElement("true"));
+
             // --- Kernel -> Emulate (Rocket / Alder / Raptor Lake CPUID spoof to Comet Lake 0x0A0655) ---
             var kEmu = GetDictValue(kernelDict, "Emulate");
             bool needsCpuid = p.CpuGeneration == "rocketlake" || p.CpuGeneration == "alderlake_n" || p.CpuGeneration == "alderlake" || p.CpuGeneration == "raptorlake";
@@ -484,8 +497,9 @@ namespace UniversalHackintoshCreator
 
             // --- Kernel -> Quirks ---
             var kQuirks = GetDictValue(kernelDict, "Quirks");
-            bool provCpu = p.CpuGeneration == "tigerlake" || needsCpuid;
+            bool provCpu = isTgl || needsCpuid;
             SetDictEntry(kQuirks, "ProvideCurrentCpuInfo", new XElement(provCpu ? "true" : "false"));
+            SetDictEntry(kQuirks, "AppleXcpmExtraMsrs", new XElement(provCpu ? "true" : "false"));
             SetDictEntry(kQuirks, "LapicKernelPanic", new XElement(p.IsHpLaptop ? "true" : "false"));
             SetDictEntry(kQuirks, "DisableIoMapper", new XElement("true"));
             SetDictEntry(kQuirks, "AppleXcpmCfgLock", new XElement("true"));
@@ -498,6 +512,9 @@ namespace UniversalHackintoshCreator
             var args = new List<string> { "keepsyms=1", "debug=0x100" };
             if (mode == ModeKind.Install || mode == ModeKind.SafeVesa)
                 args.Add("-v");
+
+            // Universal AppleALC layout-id via boot-arg (works regardless of HDA PCI path 00:1f.3 vs 00:1b.0!)
+            args.Add($"alcid={p.AudioLayoutId}");
 
             // RestrictEvents Sequoia 15.8.x System Settings SIGBUS safety (NEVER revcpuname!)
             args.Add("revpatch=sbvmm");

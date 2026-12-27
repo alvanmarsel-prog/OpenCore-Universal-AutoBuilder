@@ -71,8 +71,8 @@ Every profile below was **machine-validated across Daily, Install, and Safe-VESA
 
 | Intel Generation | Codename | Graphics Stack | SMBIOS | CPUID / Hybrid Handling |
 |---|---|---|---|---|
-| **6th Gen** | Skylake | `WhateverGreen` (KBL spoof for Sequoia) | `MacBookPro14,1` / `iMac18,x` | Native XCPM |
-| **7th / 8th-R** | Kaby Lake | `WhateverGreen` | `MacBookPro15,2` / `iMac18,x` | Native XCPM |
+| **6th Gen** | Skylake | `WhateverGreen` (KBL spoof for Sequoia) | `MacBookPro15,2` / `iMac19,1` | Native XCPM + Sequoia SMBIOS |
+| **7th / 8th-R** | Kaby Lake | `WhateverGreen` | `MacBookPro15,2` / `iMac19,1` | Native XCPM + Sequoia SMBIOS |
 | **8th / 9th Gen** | Coffee / Whiskey Lake | `WhateverGreen` | `MacBookPro15,2` / `iMac19,1` | `SSDT-AWAC` + `SSDT-PMC` |
 | **10th Gen** | Comet Lake | `WhateverGreen` | `MacBookPro16,1` / `iMac20,1` | `SSDT-AWAC` |
 | **10th Gen Mobile** | Ice Lake | `WhateverGreen` (`-igfxblr`) | `MacBookPro16,2` | `SSDT-AWAC` |
@@ -85,7 +85,7 @@ Every profile below was **machine-validated across Daily, Install, and Safe-VESA
 - **Dedicated GPUs:** Supported AMD Polaris / Vega / Navi (`agdpmod=pikera`) auto-enabled; incompatible NVIDIA RTX/GTX/MX or unsupported AMD GPUs auto-disabled (`-wegnoegpu`) so your Intel iGPU runs cleanly.
 - **Audio (`AppleALC`):** 21+ Realtek & Conexant codecs (`ALC255/256/257/269/285/287/289/294/295/298/887/892/897/1200/1220`, `CX2075x`, `CX8070`) with brand-prioritized `layout-id` candidates + **1-click interactive Audio Cycler in macOS**.
 - **Touchpads:** Detects I2C HID (`VoodooI2C` + `VoodooI2CHID` + `SSDT-XOSI` in strict OpenCore load order), Synaptics SMBus (`VoodooSMBus` + `VoodooRMI`), or PS/2 (`VoodooPS2Controller`).
-- **Networking & Bluetooth:** `IntelMausi`, `RealtekRTL8111` (1GbE), `LucyRTL8125Ethernet` (2.5GbE), `AtherosE2200Ethernet`, `ForbiddenItlwm` + `IntelBluetoothFirmware` + `BlueToolFixup` + `BTLEAdvFixup`, and `BrcmPatchRAM3`.
+- **Networking & Bluetooth:** `IntelMausi` (1GbE), **`AppleIGC` (Intel I225-V / I226-V 2.5GbE)**, `RealtekRTL8111` (1GbE), `LucyRTL8125Ethernet` (2.5GbE), `AtherosE2200Ethernet`, `ForbiddenItlwm` + `IntelBluetoothFirmware` + `BlueToolFixup` + `BTLEAdvFixup`, and `BrcmPatchRAM3`.
 - **Thunderbolt 4 / USB4:** Auto-detects Intel NHI PCI IDs (`9A1B`..`E434`, 11th–16th Gen) and bundles our S3/ICM/Dual-NHI patched **`OpenUSB4.kext`** (`MinKernel=24.0.0`, kill-switch `-openusb4_off`).
 - **Storage & Card Readers:** `NVMeFix`, `PC711Probe` (SK hynix PC711), `RealtekCardReader` + `RealtekCardReaderFriend`, `GenesysSDHC`.
 - **OEM Packs & Quirks:** Lenovo ThinkPad (`YogaSMC`, `SSDT-ECRW`), Dell, HP (`LapicKernelPanic=True`), ASUS, Acer, Generic Laptop & Desktop.

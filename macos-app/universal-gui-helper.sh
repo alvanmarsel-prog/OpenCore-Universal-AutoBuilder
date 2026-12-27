@@ -178,8 +178,13 @@ PY
 
 install_efi_to_ssd() {
   if [[ ! -d "$GEN_EFI/OC" ]]; then
-    warn "No se encontró GeneratedEFI embebido en la app (si descargaste solo el .dmg sin el USB de Windows, copia tu carpeta EFI primero)."
-    return 0
+    if [[ -d "/Volumes/MACINSTALL/EFI/OC" ]]; then
+      GEN_EFI="/Volumes/MACINSTALL/EFI"
+      log "Usando EFI detectado automáticamente desde USB: $GEN_EFI"
+    else
+      warn "No se encontró GeneratedEFI embebido ni /Volumes/MACINSTALL/EFI (conecta el USB creado en Windows o copia tu carpeta EFI)."
+      return 0
+    fi
   fi
   local dev mnt_info mnt was_mnt
   dev="$(find_internal_efi)"
@@ -229,6 +234,12 @@ PY
   cp -R "$GEN_EFI/OC" "$mnt/EFI/OC"
   find "$mnt/EFI" -name '._*' -delete 2>/dev/null || true
 
+  # Ensure we always install the accelerated config.plist (not config-install.plist VESA!) to SSD
+  if [[ -f "$GEN_EFI/OC/config-acelerado.plist" ]]; then
+    cp -f "$GEN_EFI/OC/config-acelerado.plist" "$mnt/EFI/OC/config.plist"
+    ok "Activado config-acelerado.plist como config.plist definitivo en el SSD."
+  fi
+
   if [[ -n "$prev_serial" ]]; then
     /usr/bin/python3 - "$mnt/EFI/OC/config.plist" "$prev_serial" "$prev_mlb" "$prev_uuid" "$prev_rom" <<'PY'
 import plistlib, sys, base64
@@ -263,7 +274,23 @@ cmd_auto_run() {
   log "=== EJECUTANDO MODO AUTOMÁTICO ($phase) ==="
 
   if [[ "$phase" == "PHASE1" ]]; then
-    log "Instalando bundle de aceleración Intel Xe (WhateverXe-Graphics + HEVC/VP9)..."
+    log "Instalando WhateverXe-Graphics 0.4.6 (.pkg) para aceleración Metal Intel Xe..."
+    local wex_pkg="$RES_DIR/post-install/WhateverXe-Graphics-0.4.6.pkg"
+    local tmp_pkg="/tmp/WhateverXe-Graphics-0.4.6.pkg"
+    local use_pkg=""
+    if [[ -s "$wex_pkg" ]]; then
+      use_pkg="$wex_pkg"
+    elif [[ -s "$tmp_pkg" ]]; then
+      use_pkg="$tmp_pkg"
+    else
+      log "Descargando WhateverXe-Graphics-0.4.6.pkg oficial desde GitHub..."
+      curl -fL --retry 3 "https://github.com/b00t0x/WhateverXe-Graphics/releases/download/v0.4.6/WhateverXe-Graphics-0.4.6.pkg" -o "$tmp_pkg"
+      use_pkg="$tmp_pkg"
+    fi
+    installer -pkg "$use_pkg" -target /
+    ok "WhateverXe-Graphics-0.4.6.pkg instalado correctamente."
+
+    log "Instalando bundle unificado QuickSync HEVC + VP9 (AppleIntelICLGraphicsVADriver.bundle)..."
     local tgz="$RES_DIR/post-install/XeHEVCEncoder-0.2.0.tar.gz"
     if [[ -f "$tgz" ]]; then
       mkdir -p /Library/GPUBundles
@@ -275,8 +302,15 @@ cmd_auto_run() {
         ok "Bundle unificado HEVC + VP9 instalado en /Library/GPUBundles."
       fi
     fi
+
+    # Switch USB MACINSTALL from VESA config-install.plist to accelerated config if plugged in
+    if [[ -f "/Volumes/MACINSTALL/EFI/OC/config-acelerado.plist" ]]; then
+      cp -f "/Volumes/MACINSTALL/EFI/OC/config-acelerado.plist" "/Volumes/MACINSTALL/EFI/OC/config.plist"
+      ok "USB MACINSTALL actualizado a config-acelerado.plist para el próximo arranque."
+    fi
+
     install_efi_to_ssd
-    ok "Fase 1 completada. Reinicia tu PC para arrancar con aceleración Metal completa."
+    ok "Fase 1 completada. Apaga por completo y vuelve a encender para arrancar con Metal activo."
     return 0
   fi
 
@@ -317,7 +351,7 @@ cmd_audio_cycle_layout() {
 
   local next_id
   next_id="$(/usr/bin/python3 - "$cfg" "$PROFILE_JSON" <<'PY'
-import json, plistlib, sys
+import json, plistlib, re, sys
 cfg_p, prof_p = sys.argv[1], sys.argv[2]
 cands = [11, 1, 3, 13, 18, 21, 28, 66, 69, 97]
 try:
@@ -330,16 +364,30 @@ except Exception:
 
 with open(cfg_p, "rb") as f:
     cfg = plistlib.load(f)
+
+nv_guid = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
+bargs = cfg.get("NVRAM", {}).get("Add", {}).get(nv_guid, {}).get("boot-args", "")
+m = re.search(r'\balcid=(\d+)\b', bargs)
+
 dp = cfg.setdefault("DeviceProperties", {}).setdefault("Add", {})
 hda = dp.setdefault("PciRoot(0x0)/Pci(0x1F,0x3)", {})
-cur = hda.get("layout-id", cands[0])
-if isinstance(cur, bytes) and len(cur) >= 1:
-    cur = int.from_bytes(cur, "little")
+if m:
+    cur = int(m.group(1))
 else:
-    cur = int(cur)
+    raw = hda.get("layout-id", cands[0])
+    cur = int.from_bytes(raw, "little") if isinstance(raw, bytes) else int(raw)
+
 idx = (cands.index(cur) + 1) % len(cands) if cur in cands else 0
 nxt = cands[idx]
+
+# Update BOTH DeviceProperties layout-id AND NVRAM boot-args alcid= (100% PCI-path independent!)
 hda["layout-id"] = nxt
+if m:
+    bargs = re.sub(r'\balcid=\d+\b', f'alcid={nxt}', bargs)
+else:
+    bargs = (bargs + f' alcid={nxt}').strip()
+cfg.setdefault("NVRAM", {}).setdefault("Add", {}).setdefault(nv_guid, {})["boot-args"] = bargs
+
 with open(cfg_p, "wb") as f:
     plistlib.dump(cfg, f, sort_keys=False)
 print(f"{cur}->{nxt}")

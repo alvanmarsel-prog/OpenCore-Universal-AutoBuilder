@@ -432,6 +432,10 @@ namespace UniversalHackintoshCreator
                     targetRoot = await Task.Run(() => FormatUsbDisk(disk, ct), ct);
                     Log($"[OK] USB formateado en {targetRoot}");
                 }
+                else if (!exportOnly && (string.IsNullOrEmpty(targetRoot) || !Directory.Exists(targetRoot)))
+                {
+                    throw new InvalidOperationException("El USB seleccionado no tiene letra de unidad asignada. Marca la casilla 'Formatear USB' o asígnale una letra en Windows.");
+                }
 
                 SetProgress(15, "Paso 2/5: Extrayendo biblioteca universal OpenCore 1.0.8 + kexts + SSDTs...");
                 await Task.Run(() =>

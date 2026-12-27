@@ -323,11 +323,17 @@ namespace UniversalHackintoshCreator
                     p.CpuGenerationLabel = "Intel 13ª/14ª Gen (Raptor Lake Híbrido)";
                     break;
                 default:
-                    // Fallback by CPU brand string
-                    if (Regex.IsMatch(name, @"11\d{2}G|11\d{3}H")) { p.CpuGeneration = "tigerlake"; p.CpuGenerationLabel = "Intel 11ª Gen (Tiger Lake)"; }
-                    else if (Regex.IsMatch(name, @"10\d{2}G")) { p.CpuGeneration = "icelake"; p.CpuGenerationLabel = "Intel 10ª Gen (Ice Lake)"; }
-                    else if (Regex.IsMatch(name, @"10\d{3}")) { p.CpuGeneration = "cometlake"; p.CpuGenerationLabel = "Intel 10ª Gen (Comet Lake)"; }
-                    else if (Regex.IsMatch(name, @"\b(N95|N97|N100|N150|N200|N305)\b")) { p.CpuGeneration = "alderlake_n"; p.CpuGenerationLabel = "Intel Alder Lake-N"; }
+                    // Complete fallback by CPU brand string (Intel 6th–14th Gen)
+                    if (Regex.IsMatch(name, @"\b(N95|N97|N100|N150|N200|N305)\b")) { p.CpuGeneration = "alderlake_n"; p.CpuGenerationLabel = "Intel 12ª Gen (Alder Lake-N)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-1[34]\d{3}")) { p.CpuGeneration = "raptorlake"; p.CpuGenerationLabel = "Intel 13ª/14ª Gen (Raptor Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-12\d{3}")) { p.CpuGeneration = "alderlake"; p.CpuGenerationLabel = "Intel 12ª Gen (Alder Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-11\d{2}G|i[3579]-11\d{3}H")) { p.CpuGeneration = "tigerlake"; p.CpuGenerationLabel = "Intel 11ª Gen (Tiger Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-11\d{3}")) { p.CpuGeneration = "rocketlake"; p.CpuGenerationLabel = "Intel 11ª Gen Desktop (Rocket Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-10\d{2}G")) { p.CpuGeneration = "icelake"; p.CpuGenerationLabel = "Intel 10ª Gen Mobile (Ice Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-10\d{3}")) { p.CpuGeneration = "cometlake"; p.CpuGenerationLabel = "Intel 10ª Gen (Comet Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-[89]\d{3}")) { p.CpuGeneration = "coffeelake"; p.CpuGenerationLabel = "Intel 8ª/9ª Gen (Coffee Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-7\d{3}")) { p.CpuGeneration = "kabylake"; p.CpuGenerationLabel = "Intel 7ª Gen (Kaby Lake)"; }
+                    else if (Regex.IsMatch(name, @"i[3579]-6\d{3}")) { p.CpuGeneration = "skylake"; p.CpuGenerationLabel = "Intel 6ª Gen (Skylake)"; }
                     else { p.CpuGeneration = "unknown"; p.CpuGenerationLabel = $"Intel Model 0x{p.CpuModel:X2}"; }
                     break;
             }
@@ -465,7 +471,15 @@ namespace UniversalHackintoshCreator
                             }
                             else if (!nameLow.Contains("virtual") && !nameLow.Contains("wan miniport") && !nameLow.Contains("tap-") && !nameLow.Contains("bluetooth"))
                             {
-                                if (ven == "8086") { p.EthernetDriver = "IntelMausi.kext"; p.EthernetName = name; }
+                                if (ven == "8086")
+                                {
+                                    // Intel I225-V / I226-V 2.5GbE uses AppleIGC.kext; classic I219/I211 1GbE uses IntelMausi.kext
+                                    if (dev == "15F2" || dev == "15F3" || dev == "125B" || dev == "125C" || dev == "125D" || dev == "3100")
+                                        p.EthernetDriver = "AppleIGC.kext";
+                                    else
+                                        p.EthernetDriver = "IntelMausi.kext";
+                                    p.EthernetName = name;
+                                }
                                 else if (ven == "10EC" && (dev == "8125" || dev == "3000")) { p.EthernetDriver = "LucyRTL8125Ethernet.kext"; p.EthernetName = name; }
                                 else if (ven == "10EC" && (dev == "8168" || dev == "8111" || dev == "8161" || dev == "8169")) { p.EthernetDriver = "RealtekRTL8111.kext"; p.EthernetName = name; }
                                 else if (ven == "1969") { p.EthernetDriver = "AtherosE2200Ethernet.kext"; p.EthernetName = name; }
@@ -571,16 +585,17 @@ namespace UniversalHackintoshCreator
 
         private static void ClassifyCompatibility(MachineProfile p)
         {
-            // Determine graphics backend & SMBIOS
+            // Determine graphics backend & Sequoia 15-compatible SMBIOS (MacBookPro15,2 / iMac19,1 minimum for Sequoia!)
             switch (p.CpuGeneration)
             {
                 case "skylake":
                     p.GraphicsDriver = "WhateverGreen";
-                    p.RecommendedSmbios = p.IsLaptop ? "MacBookPro14,1" : (p.HasSupportedAmdDgpu ? "iMac18,3" : "iMac18,1");
+                    p.RecommendedSmbios = p.IsLaptop ? "MacBookPro15,2" : "iMac19,1";
+                    p.Notes.Add("Skylake iGPU se spoofea a Kaby Lake con SMBIOS nativo de Sequoia 15 (" + p.RecommendedSmbios + ").");
                     break;
                 case "kabylake":
                     p.GraphicsDriver = "WhateverGreen";
-                    p.RecommendedSmbios = p.IsLaptop ? "MacBookPro15,2" : (p.HasSupportedAmdDgpu ? "iMac18,3" : "iMac18,1");
+                    p.RecommendedSmbios = p.IsLaptop ? "MacBookPro15,2" : "iMac19,1";
                     break;
                 case "coffeelake":
                     p.GraphicsDriver = "WhateverGreen";
@@ -633,7 +648,12 @@ namespace UniversalHackintoshCreator
             }
 
             if (p.HasUnsupportedDgpu)
-                p.Notes.Add($"GPU dedicada no soportada ({p.UnsupportedDgpuName}) será desactivada automáticamente en macOS (-wegnoegpu) para usar tu Intel iGPU.");
+            {
+                if (p.GraphicsDriver == "WhateverXe")
+                    p.Warnings.Add($"GPU dedicada no soportada ({p.UnsupportedDgpuName}) junto con WhateverXe: asegúrate de tener modo 'Hybrid / iGPU' en BIOS (en WhateverXe, -wegnoegpu no aplica).");
+                else
+                    p.Notes.Add($"GPU dedicada no soportada ({p.UnsupportedDgpuName}) será desactivada automáticamente en macOS (-wegnoegpu) para usar tu Intel iGPU.");
+            }
 
             if (p.WifiType == "unsupported")
                 p.Warnings.Add($"Wi-Fi ({p.WifiName}) no tiene driver nativo en macOS (usa Ethernet, tethering USB o cambia a tarjeta Intel AX200/AX201).");
