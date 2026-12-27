@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Management;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
@@ -10,13 +12,20 @@ namespace UniversalHackintoshCreator
 {
     public sealed class MachineProfile
     {
-        public string SchemaVersion { get; set; } = "2.0";
+        public string SchemaVersion { get; set; } = "2.1";
         public string ScannedAt { get; set; } = DateTime.UtcNow.ToString("o");
         public string Manufacturer { get; set; } = "Unknown";
         public string Model { get; set; } = "Unknown";
         public string OemPack { get; set; } = "generic";
         public bool IsLaptop { get; set; } = true;
         public bool IsThinkPadT14Gen2 { get; set; } = false;
+
+        // Live ACPI DSDT scan results (from Windows GetSystemFirmwareTable)
+        public bool DsdtScanned { get; set; } = false;
+        public bool DsdtHasPc00 { get; set; } = false;
+        public bool DsdtHasAwac { get; set; } = false;
+        public bool DsdtHasGprw { get; set; } = false;
+        public bool DsdtHasPmcr { get; set; } = false;
 
         // CPU
         public string CpuName { get; set; } = "Unknown CPU";
@@ -90,10 +99,22 @@ namespace UniversalHackintoshCreator
 
     internal static class HardwareScanner
     {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetSystemFirmwareTable(
+            uint firmwareTableProviderSignature,
+            uint firmwareTableID,
+            byte[] pFirmwareTableBuffer,
+            uint bufferSize);
+
+        // Native macOS AMD GPUs (no NootRX required):
+        // Polaris (RX 460-590), Vega (56/64/VII), Navi 10/14 (RX 5500-5700), Navi 21 (6800/6900), Navi 23 (6600/6600 XT)
+        // Note: Navi 22 (73DF RX 6700 XT) and Navi 24 (743F RX 6500 XT) are intentionally excluded from native WhateverGreen!
         private static readonly HashSet<string> SupportedAmdPolarisVega = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { "67DF", "67EF", "67FF", "699F", "687F", "6863", "66AF" };
         private static readonly HashSet<string> SupportedAmdNavi = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "731F", "7340", "7312", "73BF", "73AF", "73FF", "73EF", "73DF" };
+            { "731F", "7340", "7312", "73BF", "73FF" };
+        private static readonly HashSet<string> AmdNeedsNootRxOrSpoof = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "73DF", "73AF", "73EF" };
         private static readonly HashSet<string> ThunderboltNhiIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { "9A1B", "9A1D", "9A1F", "9A21", "463E", "466D", "A73E", "A76D", "7EB2", "7EC2", "7EC3", "A833", "A834", "E333", "E334", "E433", "E434" };
 
@@ -137,6 +158,7 @@ namespace UniversalHackintoshCreator
 
             ScanSystemAndChassis(p);
             ScanCpu(p);
+            ScanLiveAcpiDsdt(p, Log);
             ScanPnpAndPci(p);
             ScanStorage(p);
             ScanSleepCapabilities(p);
@@ -144,12 +166,59 @@ namespace UniversalHackintoshCreator
 
             Log($"Equipo detectado: {p.Manufacturer} {p.Model} ({(p.IsLaptop ? "Laptop" : "Desktop/Mini-PC")}) [Pack: {p.OemPack}]");
             Log($"CPU: {p.CpuName} -> {p.CpuGenerationLabel} (Model 0x{p.CpuModel:X2}, Stepping {p.CpuStepping})");
+            if (p.DsdtScanned)
+                Log($"ACPI DSDT en vivo: Root={(p.DsdtHasPc00 ? "PC00" : "PCI0")} | AWAC={p.DsdtHasAwac} | GPRW={p.DsdtHasGprw} | PMCR={p.DsdtHasPmcr}");
             Log($"Gráficos: {p.GraphicsDriver} | Intel iGPU: {(p.HasIntelIgpu ? p.IntelIgpuDevId : "No")} | AMD dGPU: {(p.HasSupportedAmdDgpu ? p.AmdDgpuDevId : "No")} | dGPU no soportada: {(p.HasUnsupportedDgpu ? p.UnsupportedDgpuName : "No")}");
             Log($"Audio: {p.AudioCodecName} ({p.AudioCodecId}) -> layout-id={p.AudioLayoutId} | DMIC SST: {p.HasIntelSstDmic}");
             Log($"Red: Wi-Fi={p.WifiType} ({p.WifiName}) | Ethernet={p.EthernetDriver} ({p.EthernetName})");
             Log($"Touchpad: {p.TouchpadBus} ({p.TouchpadDetails}) | Thunderbolt 4 NHI: {(p.HasThunderbolt4Nhi ? string.Join(",", p.ThunderboltNhiIds) : "No")}");
             Log($"Energía BIOS: S3={(p.SupportsS3Sleep ? "Sí" : "No")} | SMBIOS recomendado: {p.RecommendedSmbios}");
             return p;
+        }
+
+        private static bool ContainsBytes(byte[] haystack, byte[] needle)
+        {
+            if (haystack == null || needle == null || needle.Length == 0 || haystack.Length < needle.Length)
+                return false;
+            for (int i = 0; i <= haystack.Length - needle.Length; i++)
+            {
+                bool match = true;
+                for (int j = 0; j < needle.Length; j++)
+                {
+                    if (haystack[i + j] != needle[j]) { match = false; break; }
+                }
+                if (match) return true;
+            }
+            return false;
+        }
+
+        private static void ScanLiveAcpiDsdt(MachineProfile p, Action<string> log)
+        {
+            try
+            {
+                // 'ACPI' = 0x41435049 (big-endian signature passed as uint), 'DSDT' = 0x54445344 (little-endian table ID)
+                const uint sigAcpi = 0x41435049;
+                const uint idDsdt = 0x54445344;
+                uint size = GetSystemFirmwareTable(sigAcpi, idDsdt, null, 0);
+                if (size < 36 || size > 16 * 1024 * 1024) return;
+                byte[] dsdt = new byte[size];
+                uint read = GetSystemFirmwareTable(sigAcpi, idDsdt, dsdt, size);
+                if (read < 36) return;
+
+                p.DsdtScanned = true;
+                bool hasPc00 = ContainsBytes(dsdt, Encoding.ASCII.GetBytes("PC00"));
+                bool hasPci0 = ContainsBytes(dsdt, Encoding.ASCII.GetBytes("PCI0"));
+                p.DsdtHasPc00 = hasPc00 && !hasPci0;
+                p.DsdtHasAwac = ContainsBytes(dsdt, Encoding.ASCII.GetBytes("AWAC")) &&
+                                ContainsBytes(dsdt, Encoding.ASCII.GetBytes("STAS"));
+                // Method (GPRW, 2, ...) starts with 0x14 <pkgLen> 'G' 'P' 'R' 'W' 0x02
+                p.DsdtHasGprw = ContainsBytes(dsdt, new byte[] { 0x47, 0x50, 0x52, 0x57, 0x02 });
+                p.DsdtHasPmcr = ContainsBytes(dsdt, Encoding.ASCII.GetBytes("PMCR"));
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("[INFO] Lectura directa de DSDT omitida (" + ex.Message + "); usando reglas por generación.");
+            }
         }
 
         private static void ScanSystemAndChassis(MachineProfile p)
@@ -190,7 +259,6 @@ namespace UniversalHackintoshCreator
                     {
                         if (obj["ChassisTypes"] is ushort[] types)
                         {
-                            // 8=Portable, 9=Laptop, 10=Notebook, 11=HandHeld, 14=SubNotebook, 30=Tablet, 31=Convertible, 32=Detachable
                             if (types.Any(t => t == 8 || t == 9 || t == 10 || t == 11 || t == 14 || t == 30 || t == 31 || t == 32))
                                 laptopChassis = true;
                         }
@@ -252,15 +320,14 @@ namespace UniversalHackintoshCreator
             }
 
             string name = p.CpuName;
-            // Deterministic Intel Family 6 Model + Name classification (Dortania + Intel SDM)
             switch (p.CpuModel)
             {
-                case 78: // 0x4E Skylake-U/Y
-                case 94: // 0x5E Skylake-H/S
+                case 78:
+                case 94:
                     p.CpuGeneration = "skylake";
                     p.CpuGenerationLabel = "Intel 6ª Gen (Skylake)";
                     break;
-                case 142: // 0x8E Kaby Lake-U (step 9), KBL-R (step 10), Whiskey Lake (step 11/12), Comet Lake-U (step 12 + 10xxx)
+                case 142:
                     if (Regex.IsMatch(name, @"\b(10\d{3}|i[3579]-10)"))
                     {
                         p.CpuGeneration = "cometlake";
@@ -277,7 +344,7 @@ namespace UniversalHackintoshCreator
                         p.CpuGenerationLabel = "Intel 7ª/8ª Gen (Kaby Lake)";
                     }
                     break;
-                case 158: // 0x9E Kaby Lake-H/S (step 9) vs Coffee Lake 8th/9th Gen (step >= 10)
+                case 158:
                     if (p.CpuStepping >= 10 || Regex.IsMatch(name, @"\b([89]\d{3})"))
                     {
                         p.CpuGeneration = "coffeelake";
@@ -289,41 +356,40 @@ namespace UniversalHackintoshCreator
                         p.CpuGenerationLabel = "Intel 7ª Gen (Kaby Lake)";
                     }
                     break;
-                case 165: // 0xA5 Comet Lake-H/S
-                case 166: // 0xA6 Comet Lake-U
+                case 165:
+                case 166:
                     p.CpuGeneration = "cometlake";
                     p.CpuGenerationLabel = "Intel 10ª Gen (Comet Lake)";
                     break;
-                case 126: // 0x7E Ice Lake-U/Y
+                case 126:
                     p.CpuGeneration = "icelake";
                     p.CpuGenerationLabel = "Intel 10ª Gen Mobile (Ice Lake)";
                     break;
-                case 140: // 0x8C Tiger Lake-U
-                case 141: // 0x8D Tiger Lake-H
+                case 140:
+                case 141:
                     p.CpuGeneration = "tigerlake";
                     p.CpuGenerationLabel = "Intel 11ª Gen (Tiger Lake Iris Xe)";
                     break;
-                case 167: // 0xA7 Rocket Lake-S
+                case 167:
                     p.CpuGeneration = "rocketlake";
                     p.CpuGenerationLabel = "Intel 11ª Gen Desktop (Rocket Lake)";
                     break;
-                case 190: // 0xBE Alder Lake-N / Twin Lake
+                case 190:
                     p.CpuGeneration = "alderlake_n";
                     p.CpuGenerationLabel = "Intel 12ª Gen (Alder Lake-N / Twin Lake)";
                     break;
-                case 151: // 0x97 Alder Lake-S
-                case 154: // 0x9A Alder Lake-P/U/H
+                case 151:
+                case 154:
                     p.CpuGeneration = "alderlake";
                     p.CpuGenerationLabel = "Intel 12ª Gen (Alder Lake Híbrido)";
                     break;
-                case 183: // 0xB7 Raptor Lake-S
-                case 186: // 0xBA Raptor Lake-P/U/H
-                case 191: // 0xBF Raptor Lake-S Refresh
+                case 183:
+                case 186:
+                case 191:
                     p.CpuGeneration = "raptorlake";
                     p.CpuGenerationLabel = "Intel 13ª/14ª Gen (Raptor Lake Híbrido)";
                     break;
                 default:
-                    // Complete fallback by CPU brand string (Intel 6th–14th Gen)
                     if (Regex.IsMatch(name, @"\b(N95|N97|N100|N150|N200|N305)\b")) { p.CpuGeneration = "alderlake_n"; p.CpuGenerationLabel = "Intel 12ª Gen (Alder Lake-N)"; }
                     else if (Regex.IsMatch(name, @"i[3579]-1[34]\d{3}")) { p.CpuGeneration = "raptorlake"; p.CpuGenerationLabel = "Intel 13ª/14ª Gen (Raptor Lake)"; }
                     else if (Regex.IsMatch(name, @"i[3579]-12\d{3}")) { p.CpuGeneration = "alderlake"; p.CpuGenerationLabel = "Intel 12ª Gen (Alder Lake)"; }
@@ -342,7 +408,8 @@ namespace UniversalHackintoshCreator
         private static void ScanPnpAndPci(MachineProfile p)
         {
             var pciRx = new Regex(@"PCI\\VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})", RegexOptions.IgnoreCase);
-            var hdaRx = new Regex(@"HDAUDIO\\FUNC_01&VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})", RegexOptions.IgnoreCase);
+            // Matches BOTH classic HDAUDIO\ and modern Windows 11 Intel Smart Sound INTELAUDIO\!
+            var hdaRx = new Regex(@"(?:HDAUDIO|INTELAUDIO)\\FUNC_01&VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})", RegexOptions.IgnoreCase);
             bool foundI2cTouchpad = false;
             bool foundSmbusSynaptics = false;
 
@@ -358,7 +425,7 @@ namespace UniversalHackintoshCreator
                         string pnpUp = pnpId.ToUpperInvariant();
                         string nameLow = name.ToLowerInvariant();
 
-                        // 1. HDAudio Codec detection
+                        // 1. HDAudio / Intel SST Codec detection
                         var mh = hdaRx.Match(pnpId);
                         if (mh.Success)
                         {
@@ -388,7 +455,6 @@ namespace UniversalHackintoshCreator
                             }
                         }
 
-                        // Intel SST DMIC detection
                         if (nameLow.Contains("intel") && (nameLow.Contains("smart sound") || nameLow.Contains("dmic") || nameLow.Contains("digital microphone")))
                             p.HasIntelSstDmic = true;
 
@@ -408,7 +474,6 @@ namespace UniversalHackintoshCreator
                             }
                         }
 
-                        // PCI device matching
                         var mp = pciRx.Match(pnpId);
                         if (!mp.Success) continue;
                         string ven = mp.Groups[1].Value.ToUpperInvariant();
@@ -438,6 +503,11 @@ namespace UniversalHackintoshCreator
                                     p.AmdDgpuName = name;
                                     p.AmdDgpuNeedsPikera = true;
                                 }
+                                else if (AmdNeedsNootRxOrSpoof.Contains(dev))
+                                {
+                                    p.HasUnsupportedDgpu = true;
+                                    p.UnsupportedDgpuName = $"{name} (requiere NootRX o spoof device-id)";
+                                }
                                 else
                                 {
                                     p.HasUnsupportedDgpu = true;
@@ -459,10 +529,13 @@ namespace UniversalHackintoshCreator
                                 p.ThunderboltNhiIds.Add(dev);
                         }
 
-                        // Network (Wi-Fi & Ethernet)
+                        // Network (Wi-Fi & Ethernet — includes Killer Intel AX1650/AX1675!)
                         if (cls.Equals("Net", StringComparison.OrdinalIgnoreCase))
                         {
-                            bool isWifi = nameLow.Contains("wi-fi") || nameLow.Contains("wifi") || nameLow.Contains("wireless") || nameLow.Contains("ax2") || nameLow.Contains("ac 9") || nameLow.Contains("8265") || nameLow.Contains("7265");
+                            bool isWifi = nameLow.Contains("wi-fi") || nameLow.Contains("wifi") || nameLow.Contains("wireless")
+                                       || nameLow.Contains("wlan") || nameLow.Contains("802.11") || nameLow.Contains("killer")
+                                       || nameLow.Contains("ax2") || nameLow.Contains("ax16") || nameLow.Contains("ac 9")
+                                       || nameLow.Contains("8265") || nameLow.Contains("7265");
                             if (isWifi)
                             {
                                 if (ven == "8086") { p.WifiType = "intel"; p.WifiName = name; }
@@ -473,7 +546,6 @@ namespace UniversalHackintoshCreator
                             {
                                 if (ven == "8086")
                                 {
-                                    // Intel I225-V / I226-V 2.5GbE uses AppleIGC.kext; classic I219/I211 1GbE uses IntelMausi.kext
                                     if (dev == "15F2" || dev == "15F3" || dev == "125B" || dev == "125C" || dev == "125D" || dev == "3100")
                                         p.EthernetDriver = "AppleIGC.kext";
                                     else
@@ -496,7 +568,6 @@ namespace UniversalHackintoshCreator
             }
             catch { }
 
-            // Check Bluetooth USB devices
             try
             {
                 using (var s = new ManagementObjectSearcher("SELECT Name, PNPDeviceID FROM Win32_PnPEntity WHERE PNPClass='Bluetooth'"))
@@ -566,7 +637,6 @@ namespace UniversalHackintoshCreator
                 {
                     string outTxt = proc.StandardOutput.ReadToEnd();
                     proc.WaitForExit(4000);
-                    // Look at the section before "not available" / "no disponibles"
                     string low = outTxt.ToLowerInvariant();
                     int notAvailIdx = low.IndexOf("not available");
                     if (notAvailIdx < 0) notAvailIdx = low.IndexOf("no están disponibles");
@@ -583,9 +653,11 @@ namespace UniversalHackintoshCreator
             }
         }
 
-        private static void ClassifyCompatibility(MachineProfile p)
+        public static void ClassifyCompatibility(MachineProfile p)
         {
-            // Determine graphics backend & Sequoia 15-compatible SMBIOS (MacBookPro15,2 / iMac19,1 minimum for Sequoia!)
+            p.Warnings.Clear();
+            p.Notes.Clear();
+
             switch (p.CpuGeneration)
             {
                 case "skylake":
@@ -650,16 +722,16 @@ namespace UniversalHackintoshCreator
             if (p.HasUnsupportedDgpu)
             {
                 if (p.GraphicsDriver == "WhateverXe")
-                    p.Warnings.Add($"GPU dedicada no soportada ({p.UnsupportedDgpuName}) junto con WhateverXe: asegúrate de tener modo 'Hybrid / iGPU' en BIOS (en WhateverXe, -wegnoegpu no aplica).");
+                    p.Warnings.Add($"GPU dedicada no soportada ({p.UnsupportedDgpuName}) junto con WhateverXe: configura 'Hybrid / iGPU' en BIOS.");
                 else
-                    p.Notes.Add($"GPU dedicada no soportada ({p.UnsupportedDgpuName}) será desactivada automáticamente en macOS (-wegnoegpu) para usar tu Intel iGPU.");
+                    p.Notes.Add($"GPU dedicada no soportada ({p.UnsupportedDgpuName}) será desactivada automáticamente en macOS (-wegnoegpu).");
             }
 
             if (p.WifiType == "unsupported")
                 p.Warnings.Add($"Wi-Fi ({p.WifiName}) no tiene driver nativo en macOS (usa Ethernet, tethering USB o cambia a tarjeta Intel AX200/AX201).");
 
             if (p.OnlyModernStandbyS0ix)
-                p.Warnings.Add("Tu BIOS está en Modern Standby (S0ix) sin S3. Si tu BIOS tiene opción 'Sleep State -> Linux (S3)', actívala para suspensión perfecta.");
+                p.Warnings.Add("Tu BIOS está en Modern Standby (S0ix) sin S3. Si tu BIOS tiene 'Sleep State -> Linux (S3)', actívalo.");
 
             if (p.HasThunderbolt4Nhi)
                 p.Notes.Add($"Thunderbolt 4 / USB4 detectado ({string.Join(", ", p.ThunderboltNhiIds)}): se incluirá OpenUSB4.kext parcheado con soporte S3.");

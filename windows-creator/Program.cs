@@ -58,7 +58,7 @@ namespace UniversalHackintoshCreator
 
         public MainForm()
         {
-            Text = "Universal Hackintosh USB Creator v2.0 — 1-Click Auto-EFI (OpenCore 1.0.8)";
+            Text = "Universal Hackintosh USB Creator v2.1 — 1-Click Auto-EFI (OpenCore 1.0.8)";
             Size = new Size(760, 720);
             MinimumSize = new Size(760, 720);
             MaximumSize = new Size(760, 720);
@@ -97,7 +97,7 @@ namespace UniversalHackintoshCreator
             };
             header.Controls.Add(new Label
             {
-                Text = "Universal Hackintosh Creator v2.0 — Auto-Detección + EFI a Medida",
+                Text = "Universal Hackintosh Creator v2.1 — Auto-Detección + DSDT + EFI a Medida",
                 Location = new Point(18, 12),
                 Size = new Size(710, 26),
                 Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
@@ -658,12 +658,110 @@ namespace UniversalHackintoshCreator
             }, ct);
         }
 
-        [STAThread]
-        private static void Main()
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int dwProcessId);
+
+        private static int RunSelfTestSuite(string stagedLibDir, string outDir)
         {
+            AttachConsole(-1);
+            Directory.CreateDirectory(outDir);
+            var report = new StringBuilder();
+            void LogLine(string s) { Console.WriteLine(s); report.AppendLine(s); }
+            LogLine("=== OpenCore Universal AutoBuilder C# Self-Test Matrix (10 PCs x 3 Configs = 30 Plists) ===");
+            var testProfiles = new[]
+            {
+                new MachineProfile { Manufacturer="Dell Inc.", Model="Latitude 7470", OemPack="dell", IsLaptop=true, CpuGeneration="skylake", CpuGenerationLabel="Skylake", HasIntelIgpu=true, IntelIgpuDevId="1916", HasUnsupportedDgpu=true, UnsupportedDgpuName="NVIDIA 940MX", AudioCodecId="10EC0293", AudioCodecName="ALC293", AudioLayoutId=11, WifiType="intel", EthernetDriver="IntelMausi.kext", TouchpadBus="i2c_hid", HasNvme=true, DsdtScanned=true, DsdtHasPc00=false, DsdtHasAwac=false, DsdtHasGprw=true },
+                new MachineProfile { Manufacturer="ASUSTeK", Model="ZenBook UX430", OemPack="asus", IsLaptop=true, CpuGeneration="kabylake", CpuGenerationLabel="Kaby Lake", HasIntelIgpu=true, IntelIgpuDevId="5916", AudioCodecId="10EC0294", AudioCodecName="ALC294", AudioLayoutId=11, WifiType="intel", TouchpadBus="i2c_hid", HasNvme=true, DsdtScanned=true, DsdtHasPc00=false, DsdtHasAwac=false },
+                new MachineProfile { Manufacturer="Gigabyte", Model="Z390 AORUS", OemPack="generic_desktop", IsLaptop=false, CpuGeneration="coffeelake", CpuGenerationLabel="Coffee Lake", HasIntelIgpu=true, IntelIgpuDevId="3E98", HasSupportedAmdDgpu=true, AmdDgpuDevId="73FF", AmdDgpuNeedsPikera=true, AudioCodecId="10EC1220", AudioCodecName="ALC1220", AudioLayoutId=1, WifiType="broadcom", HasBroadcomBluetooth=true, EthernetDriver="IntelMausi.kext", TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=false, DsdtHasAwac=true, DsdtHasPmcr=false },
+                new MachineProfile { Manufacturer="HP", Model="EliteBook 840 G7", OemPack="hp", IsLaptop=true, IsHpLaptop=true, CpuGeneration="cometlake", CpuGenerationLabel="Comet Lake", HasIntelIgpu=true, IntelIgpuDevId="9B41", AudioCodecId="10EC0295", AudioCodecName="ALC295", AudioLayoutId=13, WifiType="intel", EthernetDriver="IntelMausi.kext", TouchpadBus="i2c_hid", HasNvme=true, DsdtScanned=true, DsdtHasPc00=false, DsdtHasAwac=true, DsdtHasGprw=true },
+                new MachineProfile { Manufacturer="Lenovo", Model="IdeaPad S540", OemPack="generic_laptop", IsLaptop=true, CpuGeneration="icelake", CpuGenerationLabel="Ice Lake", HasIntelIgpu=true, IntelIgpuDevId="8A52", AudioCodecId="10EC0257", AudioCodecName="ALC257", AudioLayoutId=11, WifiType="intel", TouchpadBus="ps2", HasNvme=true, DsdtScanned=true, DsdtHasPc00=false, DsdtHasAwac=true },
+                new MachineProfile { Manufacturer="LENOVO", Model="ThinkPad T14 Gen 2 (20W1S55C0M)", OemPack="lenovo_thinkpad", IsLaptop=true, IsThinkPadT14Gen2=true, CpuGeneration="tigerlake", CpuGenerationLabel="Tiger Lake", HasIntelIgpu=true, IntelIgpuDevId="9A49", AudioCodecId="10EC0257", AudioCodecName="ALC257", AudioLayoutId=97, HasIntelSstDmic=true, WifiType="intel", HasIntelBluetooth=true, EthernetDriver="IntelMausi.kext", TouchpadBus="smbus_synaptics", HasThunderbolt4Nhi=true, ThunderboltNhiIds=new List<string>{"9A1B","9A1D"}, HasNvme=true, HasSkHynixPc711=true, CardReaderType="realtek", DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true, DsdtHasGprw=true },
+                new MachineProfile { Manufacturer="Dell Inc.", Model="XPS 13 9310", OemPack="dell", IsLaptop=true, CpuGeneration="tigerlake", CpuGenerationLabel="Tiger Lake", HasIntelIgpu=true, IntelIgpuDevId="9A49", HasUnsupportedDgpu=true, UnsupportedDgpuName="NVIDIA MX450", AudioCodecId="10EC0289", AudioCodecName="ALC289", AudioLayoutId=11, WifiType="intel", TouchpadBus="i2c_hid", HasThunderbolt4Nhi=true, ThunderboltNhiIds=new List<string>{"9A1B"}, HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true },
+                new MachineProfile { Manufacturer="ASUS", Model="ROG Z590", OemPack="asus", IsLaptop=false, CpuGeneration="rocketlake", CpuGenerationLabel="Rocket Lake", HasIntelIgpu=false, HasSupportedAmdDgpu=true, AmdDgpuDevId="73BF", AmdDgpuNeedsPikera=true, AudioCodecId="10EC1220", AudioCodecName="ALC1220", AudioLayoutId=1, WifiType="intel", EthernetDriver="AppleIGC.kext", TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true },
+                new MachineProfile { Manufacturer="Beelink", Model="EQ12 N100", OemPack="generic_desktop", IsLaptop=false, CpuGeneration="alderlake_n", CpuGenerationLabel="Alder Lake-N", HasIntelIgpu=true, IntelIgpuDevId="46D1", AudioCodecId="10EC0897", AudioCodecName="ALC897", AudioLayoutId=11, WifiType="intel", EthernetDriver="LucyRTL8125Ethernet.kext", TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true },
+                new MachineProfile { Manufacturer="MSI", Model="PRO Z790-A", OemPack="generic_desktop", IsLaptop=false, CpuGeneration="raptorlake", CpuGenerationLabel="Raptor Lake", HasIntelIgpu=false, HasSupportedAmdDgpu=true, AmdDgpuDevId="73FF", AmdDgpuNeedsPikera=true, AudioCodecId="10EC0897", AudioCodecName="ALC897", AudioLayoutId=11, WifiType="intel", EthernetDriver="LucyRTL8125Ethernet.kext", HasThunderbolt4Nhi=true, ThunderboltNhiIds=new List<string>{"A73E"}, TouchpadBus="none", HasNvme=true, DsdtScanned=true, DsdtHasPc00=true, DsdtHasAwac=true }
+            };
+
+            string macserial = Path.Combine(stagedLibDir, "tools", "macserial.exe");
+            string ocval = Path.Combine(stagedLibDir, "tools", "ocvalidate.exe");
+            int idx = 0;
+            foreach (var prof in testProfiles)
+            {
+                idx++;
+                HardwareScanner.ClassifyCompatibility(prof);
+                string efiDir = Path.Combine(outDir, $"pc{idx:D2}_{prof.CpuGeneration}");
+                if (Directory.Exists(efiDir)) Directory.Delete(efiDir, true);
+                OpenCoreBuilder.BuildPersonalizedEfi(prof, stagedLibDir, efiDir, macserial, ocval, true, m => LogLine($"  [{prof.CpuGeneration}] {m}"));
+
+                string cfgPath = Path.Combine(efiDir, "OC", "config.plist");
+                string xml = File.ReadAllText(cfgPath);
+                if (xml.Contains("WhateverXe.kext") && xml.Contains("WhateverGreen.kext"))
+                    throw new Exception($"FAIL {prof.Model}: Both WhateverXe and WhateverGreen present!");
+                if (prof.CpuGeneration == "tigerlake" && !xml.Contains("5QYHAAAAAAAAAAAAAAAAAA=="))
+                    throw new Exception($"FAIL {prof.Model}: Missing Tiger Lake Ice Lake Cpuid1Data (E5060700...)!");
+                if ((prof.CpuGeneration == "rocketlake" || prof.CpuGeneration == "alderlake_n" || prof.CpuGeneration == "raptorlake") && !xml.Contains("VQYKAAAAAAAAAAAAAAAAAA=="))
+                    throw new Exception($"FAIL {prof.Model}: Missing Comet Lake Cpuid1Data (55060A00...)!");
+                if (!xml.Contains($"alcid={prof.AudioLayoutId}"))
+                    throw new Exception($"FAIL {prof.Model}: Missing alcid={prof.AudioLayoutId} in boot-args!");
+                if (prof.TouchpadBus == "ps2" && !File.Exists(Path.Combine(efiDir, "OC", "Kexts", "VoodooPS2Controller.kext", "Contents", "PlugIns", "VoodooInput.kext", "Contents", "Info.plist")))
+                    throw new Exception($"FAIL {prof.Model}: VoodooPS2Controller missing VoodooInput.kext!");
+                if (prof.IsThinkPadT14Gen2 && !xml.Contains("X1dBSwk="))
+                    throw new Exception($"FAIL {prof.Model}: Missing _WAK -> ZWAK ACPI patch for SSDT-WAK.aml!");
+                if (!xml.Contains("<string>PureMinimal</string>"))
+                    throw new Exception($"FAIL {prof.Model}: PickerVariant is not PureMinimal!");
+
+                var doc = System.Xml.Linq.XDocument.Load(cfgPath);
+                var rootDict = doc.Root.Element("dict");
+                Func<System.Xml.Linq.XElement, string, System.Xml.Linq.XElement> getChild = (d, k) =>
+                    d.Elements("key").First(e => e.Value == k).ElementsAfterSelf().First();
+
+                foreach (var amlDict in getChild(getChild(rootDict, "ACPI"), "Add").Elements("dict"))
+                {
+                    string aml = getChild(amlDict, "Path").Value;
+                    if (!File.Exists(Path.Combine(efiDir, "OC", "ACPI", aml)))
+                        throw new Exception($"FAIL {prof.Model}: Missing ACPI file {aml}!");
+                }
+                int voodooInputCount = 0;
+                foreach (var kDict in getChild(getChild(rootDict, "Kernel"), "Add").Elements("dict"))
+                {
+                    string bp = getChild(kDict, "BundlePath").Value;
+                    string ep = getChild(kDict, "ExecutablePath").Value;
+                    string pp = getChild(kDict, "PlistPath").Value;
+                    if (bp.EndsWith("VoodooInput.kext", StringComparison.OrdinalIgnoreCase)) voodooInputCount++;
+                    string fullBundle = Path.Combine(efiDir, "OC", "Kexts", bp.Replace('/', Path.DirectorySeparatorChar));
+                    if (!File.Exists(Path.Combine(fullBundle, pp.Replace('/', Path.DirectorySeparatorChar))))
+                        throw new Exception($"FAIL {prof.Model}: Missing kext plist {bp}/{pp}!");
+                    if (!string.IsNullOrEmpty(ep) && !File.Exists(Path.Combine(fullBundle, ep.Replace('/', Path.DirectorySeparatorChar))))
+                        throw new Exception($"FAIL {prof.Model}: Missing kext executable {bp}/{ep}!");
+                }
+                if (voodooInputCount > 1)
+                    throw new Exception($"FAIL {prof.Model}: Duplicate VoodooInput.kext ({voodooInputCount})!");
+
+                LogLine($"[PASS {idx}/10] {prof.Manufacturer} {prof.Model} ({prof.CpuGeneration}, {prof.RecommendedSmbios}, {prof.GraphicsDriver}) — 3/3 ocvalidate + all files verified!");
+            }
+            LogLine("ALL 10/10 PROFILES (30/30 CONFIGS) PASSED C# SELF-TEST!");
+            File.WriteAllText(Path.Combine(outDir, "self-test-report.txt"), report.ToString(), new UTF8Encoding(false));
+            return 0;
+        }
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (args != null && args.Length >= 3 && args[0].Equals("--self-test", StringComparison.OrdinalIgnoreCase))
+            {
+                try { return RunSelfTestSuite(args[1], args[2]); }
+                catch (Exception ex)
+                {
+                    AttachConsole(-1);
+                    Console.Error.WriteLine("[SELF-TEST ERROR] " + ex);
+                    try { File.WriteAllText(Path.Combine(args[2], "self-test-error.txt"), ex.ToString()); } catch { }
+                    return 1;
+                }
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
+            return 0;
         }
     }
 }

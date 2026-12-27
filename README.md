@@ -30,8 +30,8 @@ Grab the latest ready-to-run executables from **[GitHub Releases](https://github
 
 | OS | Download | What it does in 1 click |
 |---|---|---|
-| **Windows 10 / 11** | [`OpenCore-Universal-USB-Creator.exe`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-USB-Creator.exe) | Scans your exact PC hardware → compiles a tailored **OpenCore 1.0.8 EFI** → validates with `ocvalidate.exe` → generates unique SMBIOS (`macserial.exe`) → formats GPT+FAT32 USB → downloads official **macOS Sequoia 15.8.x** from Apple → embeds **`Universal Hackintosh Installer.app`** + `machine-profile.json` *(also includes **"Export EFI Only"**)* |
-| **macOS** | [`OpenCore-Universal-Installer-macOS.dmg`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-Installer-macOS.dmg) | Native Cocoa app **`Universal Hackintosh Installer.app`**: auto-detects Phase 1 / Phase 2 / Ready → installs your EFI to the internal SSD **preserving Windows `EFI/Microsoft`** → includes **🔊 Automatic Audio `layout-id` Cycler**, **🌙 S3 Sleep Auto-Patcher**, **🖥 EDID RGB Fixer** & **🩺 Deep Universal Auditor** |
+| **Windows 10 / 11** | [`OpenCore-Universal-USB-Creator.exe`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-USB-Creator.exe) | Scans your exact PC hardware **+ live ACPI DSDT (`GetSystemFirmwareTable`)** → compiles a tailored **OpenCore 1.0.8 EFI** → validates with `ocvalidate.exe` → generates unique SMBIOS (`macserial.exe`) → formats GPT+FAT32 USB → downloads official **macOS Sequoia 15.8.x** from Apple → embeds **`Universal Hackintosh Installer.app`** + `machine-profile.json` *(also includes **"Export EFI Only"**)* |
+| **macOS** | [`OpenCore-Universal-Installer-macOS.dmg`](https://github.com/alvanmarsel-prog/OpenCore-Universal-AutoBuilder/releases/latest/download/OpenCore-Universal-Installer-macOS.dmg) | **100% Zero-Python** native Cocoa/JXA app **`Universal Hackintosh Installer.app`** (works on fresh macOS without Xcode CLT): auto-detects Phase 1 / Phase 2 / Ready → installs your EFI to the exact APFS internal SSD **with 100 MB ESP space guard & Windows `EFI/Microsoft` preservation** → includes **🔊 Automatic Audio `layout-id` Cycler**, **🌙 S3 Sleep Auto-Patcher**, **🖥 EDID RGB Fixer** & **🩺 Deep Universal Auditor** |
 
 ---
 
@@ -67,7 +67,7 @@ flowchart LR
 
 ## 💻 Supported Hardware Matrix (Intel 6th – 14th Generation)
 
-Every profile below was **machine-validated across Daily, Install, and Safe-VESA modes (24/24 plists, 0 errors with `ocvalidate 1.0.8`)**:
+Every profile below is **automatically self-tested in CI across 10 real-world PC archetypes in Daily, Install, and Safe-VESA modes (30/30 plists, 0 errors with `ocvalidate 1.0.8` + full `.aml`/`.kext` verification)**:
 
 | Intel Generation | Codename | Graphics Stack | SMBIOS | CPUID / Hybrid Handling |
 |---|---|---|---|---|
@@ -76,7 +76,7 @@ Every profile below was **machine-validated across Daily, Install, and Safe-VESA
 | **8th / 9th Gen** | Coffee / Whiskey Lake | `WhateverGreen` | `MacBookPro15,2` / `iMac19,1` | `SSDT-AWAC` + `SSDT-PMC` |
 | **10th Gen** | Comet Lake | `WhateverGreen` | `MacBookPro16,1` / `iMac20,1` | `SSDT-AWAC` |
 | **10th Gen Mobile** | Ice Lake | `WhateverGreen` (`-igfxblr`) | `MacBookPro16,2` | `SSDT-AWAC` |
-| **11th Gen Mobile/Mini** | **Tiger Lake (Iris Xe)** | **`WhateverXe 0.9.0` custom** (HDMI Audio + HEVC + VP9) | `MacBookPro16,2` | `ProvideCurrentCpuInfo=True` |
+| **11th Gen Mobile/Mini** | **Tiger Lake (Iris Xe)** | **`WhateverXe 0.9.0` custom** (HDMI Audio + HEVC + VP9) | `MacBookPro16,2` | Ice Lake CPUID Spoof + `ProvideCurrentCpuInfo=True` |
 | **11th Gen Desktop** | Rocket Lake | `WhateverGreen` (AMD dGPU) | `iMac20,1` / `MacPro7,1` | Comet Lake CPUID Spoof |
 | **12th Gen Low-Power** | **Alder Lake-N / Twin Lake** | **`WhateverXe 0.9.0`** (`-wex-no-edp`) | `MacBookPro16,2` | Comet Lake CPUID Spoof |
 | **12th–14th Gen** | **Alder / Raptor Lake** | `WhateverGreen` (AMD dGPU) or `WhateverXe` | `MacPro7,1` / `MacBookPro16,2` | CPUID Spoof + **`CpuTopologyRebuild`** |
@@ -119,7 +119,7 @@ OpenCore-Universal-AutoBuilder/
 ├── assets/             # Vector hero banner
 ├── engine/             # OpenCore 1.0.8 core, PureMinimal theme, hardware-db.json, config-base.plist, 17 SSDTs, core/custom kexts, tools
 ├── windows-creator/    # C# (.NET 4.8) 1-Click Windows Hardware Scanner + OpenCore Builder + USB Creator (.exe)
-├── macos-app/          # Native macOS Cocoa (.app/.dmg) 1-Click Auto-Fixer, Audio Cycler, S3 Patcher, EDID Fixer & universal-audit.py
+├── macos-app/          # 100% Zero-Python native macOS Cocoa/JXA (.app/.dmg) 1-Click Auto-Fixer, Audio Cycler, S3 Patcher, EDID Fixer & universal-audit.js
 ├── patches/            # Full source & diffs: Thunderbolt 4 (OpenUSB4), HDMI Audio (-wex-tgl-hdmi-audio), HEVC/VP9, WhateverXe
 └── .github/workflows/  # Automated CI/CD building macOS .dmg (macos-15) + Windows .exe (windows-latest)
 ```

@@ -1,5 +1,5 @@
 // ============================================================================
-//  Universal Hackintosh Installer v2.0 — App Nativa Cocoa (macOS Sequoia)
+//  Universal Hackintosh Installer v2.1 — App Nativa Cocoa (macOS Sequoia)
 //  1-Click Automático + Asistente de Audio (layout-id) + Autoparche S3 + Auditoría
 // ============================================================================
 ObjC.import("Cocoa");
@@ -178,11 +178,11 @@ function run(argv) {
     $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskClosable | $.NSWindowStyleMaskMiniaturizable,
     $.NSBackingStoreBuffered, false
   );
-  win.title = $("Universal Hackintosh Installer v2.0 — 1-Click Auto-Fix");
+  win.title = $("Universal Hackintosh Installer v2.1 — 1-Click Auto-Fix");
   win.center;
   var cv = win.contentView;
 
-  cv.addSubview(makeLabel("Universal Hackintosh Installer v2.0", 24, 594, 672, 26, 18, true, false));
+  cv.addSubview(makeLabel("Universal Hackintosh Installer v2.1", 24, 594, 672, 26, 18, true, false));
   st.lblMeta = makeLabel("Detectando hardware...", 24, 572, 672, 18, 11.5, false, true);
   cv.addSubview(st.lblMeta);
 

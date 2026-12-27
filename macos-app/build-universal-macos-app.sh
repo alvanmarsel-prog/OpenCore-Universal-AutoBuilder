@@ -49,9 +49,9 @@ cat << 'EOF' > "$APP_DIR/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.0.0</string>
+  <string>2.1.0</string>
   <key>CFBundleVersion</key>
-  <string>2.0.0</string>
+  <string>2.1.0</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -62,8 +62,8 @@ EOF
 
 cp "$SCRIPT_DIR/universal-gui-installer.js" "$APP_DIR/Contents/Resources/"
 cp "$SCRIPT_DIR/universal-gui-helper.sh" "$APP_DIR/Contents/Resources/"
-cp "$SCRIPT_DIR/universal-audit.py" "$APP_DIR/Contents/Resources/"
-chmod +x "$APP_DIR/Contents/Resources/universal-gui-helper.sh" "$APP_DIR/Contents/Resources/universal-audit.py"
+cp "$SCRIPT_DIR/universal-audit.js" "$APP_DIR/Contents/Resources/"
+chmod +x "$APP_DIR/Contents/Resources/universal-gui-helper.sh"
 
 if [[ -f "$REPO_ROOT/engine/post-install/XeHEVCEncoder-0.2.0.tar.gz" ]]; then
   cp "$REPO_ROOT/engine/post-install/XeHEVCEncoder-0.2.0.tar.gz" "$APP_DIR/Contents/Resources/post-install/"

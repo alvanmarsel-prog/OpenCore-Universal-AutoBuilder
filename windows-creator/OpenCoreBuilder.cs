@@ -68,18 +68,28 @@ namespace UniversalHackintoshCreator
             else
                 AddAml("SSDT-EC-USBX-DESKTOP.aml", "Fake EC + USB Power Properties (Desktop)");
 
-            // AWAC / RTC clock fix for Coffee Lake / Comet Lake / Ice Lake / Tiger Lake / 12th-14th Gen
-            bool needsAwac = profile.CpuGeneration != "skylake" && profile.CpuGeneration != "kabylake";
+            // AWAC / RTC clock fix: if live DSDT was scanned, trust real AWAC+STAS presence; otherwise use generation rule
+            bool needsAwac = profile.DsdtScanned
+                ? profile.DsdtHasAwac
+                : (profile.CpuGeneration != "skylake" && profile.CpuGeneration != "kabylake");
             if (needsAwac)
                 AddAml("SSDT-AWAC.aml", "Disable AWAC and enable legacy RTC");
 
-            // PMC for true 300-series Coffee Lake desktop NVRAM
-            if (profile.CpuGeneration == "coffeelake" && !profile.IsLaptop)
+            // PMC for true 300-series Coffee Lake desktop NVRAM (only if DSDT lacks PMCR)
+            if (profile.CpuGeneration == "coffeelake" && !profile.IsLaptop && (!profile.DsdtScanned || !profile.DsdtHasPmcr))
                 AddAml("SSDT-PMC.aml", "Native NVRAM support on 300-series");
 
-            // Laptop Backlight (PNLF)
+            // Laptop Backlight (PNLF): select PC00 variant on 11th-14th Gen / PC00 DSDTs, PCI0 variant on 6th-10th Gen
             if (profile.IsLaptop)
-                AddAml("SSDT-PNLF.aml", "Internal LCD backlight control");
+            {
+                bool usePc00Pnlf = profile.DsdtScanned
+                    ? profile.DsdtHasPc00
+                    : (profile.CpuGeneration == "tigerlake" || profile.CpuGeneration == "alderlake" || profile.CpuGeneration == "alderlake_n" || profile.CpuGeneration == "raptorlake");
+                if (usePc00Pnlf && File.Exists(Path.Combine(acpiLib, "SSDT-PNLF-PC00.aml")))
+                    AddAml("SSDT-PNLF-PC00.aml", "Internal LCD backlight control (PC00 / Coffee-Tiger-Alder Lake)");
+                else
+                    AddAml("SSDT-PNLF.aml", "Internal LCD backlight control (PCI0)");
+            }
 
             // I2C Touchpad requires _OSI -> XOSI
             if (profile.IsLaptop && profile.TouchpadBus == "i2c_hid")
@@ -92,22 +102,37 @@ namespace UniversalHackintoshCreator
                     0));
             }
 
-            // S3 Instant-Wake GPRW patch (safe for ThinkPad and generic laptops with GPRW)
+            // S3 Instant-Wake GPRW patch + ThinkPad T14 Gen 2 exact WAK/ECRW stack
             if (profile.IsThinkPadT14Gen2)
             {
                 AddAml("SSDT-GPRW.aml", "Prevent USB/PCI instant wake from S3 sleep");
                 acpiPatches.Add(Tuple.Create(
                     "Rename GPRW to XPRW (S3 instant wake fix)",
-                    new byte[] { 0x47, 0x50, 0x52, 0x57, 0x02 }, // GPRW, 2 args
+                    new byte[] { 0x47, 0x50, 0x52, 0x57, 0x02 },
                     new byte[] { 0x58, 0x50, 0x52, 0x57, 0x02 },
                     0));
                 AddAml("SSDT-ECRW.aml", "ThinkPad EC read/write for YogaSMC, t14fan, t14kbl");
                 AddAml("SSDT-TBTDMA-Off.aml", "Disabled by default (OpenUSB4 active)", !profile.HasThunderbolt4Nhi);
-                AddAml("SSDT-WAK.aml", "ThinkPad S3 wake helper");
+                AddAml("SSDT-WAK.aml", "ThinkPad S3 wake helper (pairs with _WAK -> ZWAK)");
+                acpiPatches.Add(Tuple.Create(
+                    "Rename _WAK to ZWAK (pairs with SSDT-WAK)",
+                    new byte[] { 0x5F, 0x57, 0x41, 0x4B, 0x09 },
+                    new byte[] { 0x5A, 0x57, 0x41, 0x4B, 0x09 },
+                    0));
             }
-            else if (profile.OemPack == "lenovo_thinkpad")
+            else
             {
-                AddAml("SSDT-ECRW.aml", "ThinkPad EC read/write for YogaSMC");
+                if (profile.IsLaptop && profile.DsdtScanned && profile.DsdtHasGprw)
+                {
+                    AddAml("SSDT-GPRW.aml", "Prevent USB/PCI instant wake from S3 sleep (DSDT GPRW detected)");
+                    acpiPatches.Add(Tuple.Create(
+                        "Rename GPRW to XPRW (S3 instant wake fix)",
+                        new byte[] { 0x47, 0x50, 0x52, 0x57, 0x02 },
+                        new byte[] { 0x58, 0x50, 0x52, 0x57, 0x02 },
+                        0));
+                }
+                if (profile.OemPack == "lenovo_thinkpad")
+                    AddAml("SSDT-ECRW.aml", "ThinkPad EC read/write for YogaSMC");
             }
 
             // 3. Select & copy Kexts in strict OpenCore 1.0.8 dependency order
@@ -195,10 +220,10 @@ namespace UniversalHackintoshCreator
                 AddKext("CpuTopologyRebuild.kext", "P-Core / E-Core topology optimization for 12th-14th Gen Intel");
             AddKext("HibernationFixup.kext", "S3 sleep/wake stabilization");
             AddKext("RTCMemoryFixup.kext", "RTC CMOS bank protection");
-            if (profile.HasNvme)
-                AddKext("NVMeFix.kext", "NVMe power management and quirks");
             if (profile.HasSkHynixPc711)
-                AddKext("PC711Probe.kext", "SK hynix PC711 NVMe stability fix");
+                AddKext("PC711Probe.kext", "SK hynix PC711 NVMe stability fix (replaces NVMeFix)");
+            else if (profile.HasNvme)
+                AddKext("NVMeFix.kext", "NVMe power management and quirks");
 
             // USB mapping fallback (universal USBToolBox + UTBDefault for non-T14G2, exact USBMap for T14G2)
             if (profile.IsThinkPadT14Gen2)
@@ -234,12 +259,15 @@ namespace UniversalHackintoshCreator
                     AddKext("VoodooI2C.kext", "I2C touchpad core");
                     // OpenCore strict order: VoodooI2CServices, VoodooGPIO, VoodooInput BEFORE VoodooI2C!
                     // Reorder so plugins load BEFORE VoodooI2C.kext
-                    var i2cMain = kextEntries.Last();
-                    kextEntries.RemoveAt(kextEntries.Count - 1);
-                    AddNestedKext("VoodooI2C.kext", "Contents/PlugIns/VoodooI2CServices.kext", "VoodooI2C Services");
-                    AddNestedKext("VoodooI2C.kext", "Contents/PlugIns/VoodooGPIO.kext", "VoodooI2C GPIO");
-                    AddNestedKext("VoodooI2C.kext", "Contents/PlugIns/VoodooInput.kext", "MT2 Input (I2C)");
-                    kextEntries.Add(i2cMain);
+                    if (kextEntries.Count > 0 && kextEntries.Last().BundlePath.Equals("VoodooI2C.kext", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var i2cMain = kextEntries.Last();
+                        kextEntries.RemoveAt(kextEntries.Count - 1);
+                        AddNestedKext("VoodooI2C.kext", "Contents/PlugIns/VoodooI2CServices.kext", "VoodooI2C Services");
+                        AddNestedKext("VoodooI2C.kext", "Contents/PlugIns/VoodooGPIO.kext", "VoodooI2C GPIO");
+                        AddNestedKext("VoodooI2C.kext", "Contents/PlugIns/VoodooInput.kext", "MT2 Input (I2C)");
+                        kextEntries.Add(i2cMain);
+                    }
                     AddKext("VoodooI2CHID.kext", "Precision I2C HID Touchpad satellite");
                 }
             }
@@ -489,15 +517,31 @@ namespace UniversalHackintoshCreator
             SetDictEntry(bQuirks, "SyncRuntimePermissions", new XElement(useMatMemoryMap ? "true" : "false"));
             SetDictEntry(bQuirks, "SetupVirtualMap", new XElement("true"));
 
-            // --- Kernel -> Emulate (Rocket / Alder / Raptor Lake CPUID spoof to Comet Lake 0x0A0655) ---
+            // --- Kernel -> Emulate ---
+            // CRITICAL:
+            //   - Tiger Lake (11th Gen): spoof Ice Lake 0x0706E5 (E5060700...) — mandatory to boot macOS!
+            //   - Rocket / Alder / Raptor Lake (11th-14th Gen): spoof Comet Lake 0x0A0655 (55060A00...)
             var kEmu = GetDictValue(kernelDict, "Emulate");
-            bool needsCpuid = p.CpuGeneration == "rocketlake" || p.CpuGeneration == "alderlake_n" || p.CpuGeneration == "alderlake" || p.CpuGeneration == "raptorlake";
-            SetDictEntry(kEmu, "Cpuid1Data", needsCpuid ? HexData("55060A00000000000000000000000000") : new XElement("data", ""));
-            SetDictEntry(kEmu, "Cpuid1Mask", needsCpuid ? HexData("FFFFFFFF000000000000000000000000") : new XElement("data", ""));
+            bool needsCometSpoof = p.CpuGeneration == "rocketlake" || p.CpuGeneration == "alderlake_n" || p.CpuGeneration == "alderlake" || p.CpuGeneration == "raptorlake";
+            if (isTgl)
+            {
+                SetDictEntry(kEmu, "Cpuid1Data", HexData("E5060700000000000000000000000000"));
+                SetDictEntry(kEmu, "Cpuid1Mask", HexData("FFFFFFFF000000000000000000000000"));
+            }
+            else if (needsCometSpoof)
+            {
+                SetDictEntry(kEmu, "Cpuid1Data", HexData("55060A00000000000000000000000000"));
+                SetDictEntry(kEmu, "Cpuid1Mask", HexData("FFFFFFFF000000000000000000000000"));
+            }
+            else
+            {
+                SetDictEntry(kEmu, "Cpuid1Data", new XElement("data", ""));
+                SetDictEntry(kEmu, "Cpuid1Mask", new XElement("data", ""));
+            }
 
             // --- Kernel -> Quirks ---
             var kQuirks = GetDictValue(kernelDict, "Quirks");
-            bool provCpu = isTgl || needsCpuid;
+            bool provCpu = isTgl || needsCometSpoof;
             SetDictEntry(kQuirks, "ProvideCurrentCpuInfo", new XElement(provCpu ? "true" : "false"));
             SetDictEntry(kQuirks, "AppleXcpmExtraMsrs", new XElement(provCpu ? "true" : "false"));
             SetDictEntry(kQuirks, "LapicKernelPanic", new XElement(p.IsHpLaptop ? "true" : "false"));

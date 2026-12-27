@@ -19,14 +19,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build Universal Hackintosh Installer.app & .dmg
+      - name: Verify Zero-Python macOS Runtime, Syntax & Base Template
         run: |
+          set -euo pipefail
           chmod +x macos-app/build-universal-macos-app.sh \
                    macos-app/universal-gui-helper.sh \
-                   macos-app/universal-audit.py \
                    engine/tools/ocvalidate
+          if grep -vE '^[[:space:]]*(#|//)' macos-app/universal-gui-helper.sh macos-app/universal-audit.js macos-app/universal-gui-installer.js | grep -v "Zero-Python" | grep -ni "python"; then
+            echo "FAIL: Found python invocation in macOS runtime!"
+            exit 1
+          fi
+          zsh -n macos-app/universal-gui-helper.sh
+          zsh -n macos-app/build-universal-macos-app.sh
+          engine/tools/ocvalidate engine/templates/config-base.plist
+
+      - name: Build Universal Hackintosh Installer.app & .dmg + Self-Tests
+        run: |
+          set -euo pipefail
           macos-app/build-universal-macos-app.sh build-macos 1
-          codesign --verify --deep --strict "build-macos/Universal Hackintosh Installer.app"
+          APP="build-macos/Universal Hackintosh Installer.app"
+          RES="$APP/Contents/Resources"
+          codesign --verify --deep --strict "$APP"
+          test -f "$RES/universal-audit.js"
+          test ! -f "$RES/universal-audit.py"
+          "$RES/universal-gui-helper.sh" auto-detect
+          osascript -l JavaScript "$RES/universal-audit.js" "$RES"
+          osascript -l JavaScript "$RES/universal-gui-installer.js" "$RES" --smoke-test
           (cd build-macos && zip -ry "Universal-Hackintosh-Installer.app.zip" "Universal Hackintosh Installer.app" >/dev/null)
           ls -lh build-macos/
 
@@ -71,32 +89,28 @@ jobs:
 
           function Fetch-GitHubKext {
             param([string]$Repo, [string]$AssetRegex, [string[]]$KextNames)
-            try {
-              Write-Host "Fetching $Repo..."
-              $headers = @{ "User-Agent" = "OpenCoreUniversalAutoBuilderCI"; "Authorization" = "Bearer $env:GH_TOKEN" }
-              $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
-              $asset = $rel.assets | Where-Object { $_.name -match $AssetRegex } | Select-Object -First 1
-              if (-not $asset) { Write-Warning "No matching asset for $Repo"; return }
-              $zipFile = Join-Path $dlTmp ($Repo.Replace("/","_") + ".zip")
-              $exDir = Join-Path $dlTmp ($Repo.Replace("/","_"))
-              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipFile -Headers $headers
-              if (Test-Path $exDir) { Remove-Item -Recurse -Force $exDir }
-              Expand-Archive -Path $zipFile -DestinationPath $exDir -Force
-              foreach ($kn in $KextNames) {
-                $found = Get-ChildItem -Path $exDir -Directory -Recurse -Filter $kn | Where-Object { $_.FullName -notmatch "__MACOSX" -and $_.FullName -notmatch "dSYM" -and $_.FullName -notmatch "Debug" } | Select-Object -First 1
-                if ($found) {
-                  $dst = Join-Path "$stage/kexts" $kn
-                  if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
-                  Copy-Item -Recurse -Force $found.FullName $dst
-                  Write-Host "  [OK] Bundled $kn"
-                }
-              }
-            } catch {
-              Write-Warning "Optional fetch failed for ${Repo}: $_"
+            Write-Host "Fetching $Repo..."
+            $headers = @{ "User-Agent" = "OpenCoreUniversalAutoBuilderCI"; "Authorization" = "Bearer $env:GH_TOKEN" }
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
+            $asset = $rel.assets | Where-Object { $_.name -match $AssetRegex } | Select-Object -First 1
+            if (-not $asset) { throw "No matching release asset for $Repo (regex: $AssetRegex)" }
+            $zipFile = Join-Path $dlTmp ($Repo.Replace("/","_") + ".zip")
+            $exDir = Join-Path $dlTmp ($Repo.Replace("/","_"))
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipFile -Headers $headers
+            if (Test-Path $exDir) { Remove-Item -Recurse -Force $exDir }
+            Expand-Archive -Path $zipFile -DestinationPath $exDir -Force
+            foreach ($kn in $KextNames) {
+              $found = Get-ChildItem -Path $exDir -Directory -Recurse -Filter $kn | Where-Object { $_.FullName -notmatch "__MACOSX" -and $_.FullName -notmatch "dSYM" -and $_.FullName -notmatch "Debug" } | Select-Object -First 1
+              if (-not $found) { throw "Required kext $kn not found in $Repo release!" }
+              $dst = Join-Path "$stage/kexts" $kn
+              if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
+              Copy-Item -Recurse -Force $found.FullName $dst
+              Write-Host "  [OK] Bundled $kn"
             }
           }
 
           Fetch-GitHubKext "acidanthera/VirtualSMC" "RELEASE\.zip$" @("SMCSuperIO.kext")
+          Fetch-GitHubKext "acidanthera/VoodooPS2" "RELEASE\.zip$" @("VoodooPS2Controller.kext")
           Fetch-GitHubKext "acidanthera/BrcmPatchRAM" "RELEASE\.zip$" @("BrcmFirmwareData.kext", "BrcmPatchRAM3.kext")
           Fetch-GitHubKext "VoodooI2C/VoodooI2C" "\.zip$" @("VoodooI2C.kext", "VoodooI2CHID.kext")
           Fetch-GitHubKext "Mieze/RTL8111_driver_for_OS_X" "\.zip$" @("RealtekRTL8111.kext")
@@ -146,8 +160,12 @@ jobs:
             "kexts/WhateverGreen.kext/Contents/MacOS/WhateverGreen",
             "kexts/WhateverXe.kext/Contents/MacOS/WhateverXe",
             "kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4",
+            "kexts/AppleIGC.kext/Contents/MacOS/AppleIGC",
+            "kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents/Info.plist",
             "acpi/SSDT-PLUG-DRTNIA.aml",
-            "Universal Hackintosh Installer.app/Contents/MacOS/UniversalHackintoshInstaller"
+            "acpi/SSDT-PNLF-PC00.aml",
+            "Universal Hackintosh Installer.app/Contents/MacOS/UniversalHackintoshInstaller",
+            "Universal Hackintosh Installer.app/Contents/Resources/universal-audit.js"
           )) {
             if ($names -notcontains $req) { throw "Missing required embedded file: $req" }
           }
@@ -161,7 +179,27 @@ jobs:
           ) | Out-File -Encoding ascii "SHA256SUMS.txt"
           Get-Content "SHA256SUMS.txt"
 
-      - name: Publish Release v2.0.0
+      - name: Run Automated C# Self-Test Matrix (10 PCs x 3 Configs = 30 ocvalidate 1.0.8 Checks)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exeAbs = (Resolve-Path "windows-creator/bin/Release/net48/OpenCore-Universal-USB-Creator.exe").Path
+          $stage = Join-Path $env:RUNNER_TEMP "uni-payload"
+          $stOut = Join-Path $env:RUNNER_TEMP "selftest-out"
+          if (Test-Path $stOut) { Remove-Item -Recurse -Force $stOut }
+          New-Item -ItemType Directory -Force -Path $stOut | Out-Null
+
+          $p = Start-Process -FilePath $exeAbs -ArgumentList @("--self-test", "`"$stage`"", "`"$stOut`"") -Wait -PassThru -NoNewWindow
+          if (Test-Path "$stOut/self-test-report.txt") { Get-Content "$stOut/self-test-report.txt" }
+          if (Test-Path "$stOut/self-test-error.txt") { Get-Content "$stOut/self-test-error.txt" }
+          if ($p.ExitCode -ne 0) { throw "C# Self-Test Matrix failed with exit code $($p.ExitCode)!" }
+          if (-not (Test-Path "$stOut/self-test-report.txt")) { throw "Missing self-test-report.txt!" }
+          if (-not (Select-String -Path "$stOut/self-test-report.txt" -Pattern "ALL 10/10 PROFILES" -Quiet)) {
+            throw "Self-test did not confirm ALL 10/10 PROFILES!"
+          }
+          Write-Host "[PASS] Automated 10-PC / 30-config CI gate passed with 0 errors!"
+
+      - name: Publish Release v2.1.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -169,16 +207,23 @@ jobs:
           $ErrorActionPreference = "Stop"
           $exe = "windows-creator/bin/Release/net48/OpenCore-Universal-USB-Creator.exe"
           $dmg = "dist-macos/OpenCore-Universal-Installer-macOS.dmg"
-          $tag = "v2.0.1"
+          $tag = "v2.1.0"
           $notes = @'
-          ## OpenCore Universal AutoBuilder `v2.0.1` — Audited & Hardened 1-Click Release (Intel 6th–14th Gen)
+          ## OpenCore Universal AutoBuilder `v2.1.0` — Deep-Audited & CI-Verified 1-Click Release (Intel 6th–14th Gen)
 
-          ### Critical Audit Fixes in `v2.0.1`
-          - **Fixed macOS Phase 1 for `WhateverXe` machines:** now automatically installs official `WhateverXe-Graphics-0.4.6.pkg` before the unified HEVC/VP9 VA bundle, switches `/Volumes/MACINSTALL/EFI/OC/config.plist` to `config-acelerado.plist`, and copies the accelerated config to the internal SSD.
-          - **Fixed Sequoia 15 SMBIOS compatibility on Skylake (6th Gen) & Kaby Lake (7th Gen):** upgraded default SMBIOS to native Sequoia 15 models (`MacBookPro15,2` / `iMac19,1`) to prevent the prohibited boot sign.
-          - **Strict Dortania Per-Generation `Booter -> Quirks` & `Kernel -> Quirks`:** automatic MAT memory map (`RebuildAppleMemoryMap` / `SyncRuntimePermissions` / `DevirtualiseMmio`) on 10th & 11th–14th Gen desktops/hybrids vs legacy `EnableWriteUnprotector` on 6th–9th Gen & Tiger Lake.
-          - **100% PCI-Path-Independent Audio (`AppleALC`):** injects `alcid=<N>` in `boot-args` alongside `DeviceProperties`, and macOS Audio Cycler updates both.
-          - **Added Intel 2.5GbE I225-V / I226-V Ethernet (`AppleIGC.kext`)** + complete Intel 6th–14th Gen CPU brand-string fallback detection.
+          ### 12 Critical Deep-Audit Fixes in `v2.1.0`
+          1. **Fixed Tiger Lake `Cpuid1Data`/`Cpuid1Mask` boot spoof** (`E5060700000000000000000000000000` / `FFFFFFFF000000000000000000000000`) — mandatory for booting macOS on 11th Gen Intel Tiger Lake CPUs.
+          2. **100% Zero-Python macOS Stage-2 Runtime:** replaced every `python3` dependency in `universal-gui-helper.sh` and replaced `universal-audit.py` with pure built-in macOS JXA + `Foundation` (`universal-audit.js`), eliminating Xcode CLT stub crashes on fresh macOS Sequoia 15 installs.
+          3. **Live Windows ACPI DSDT Scanner (`GetSystemFirmwareTable`):** inspects your real motherboard DSDT directly on Windows for `PC00` vs `PCI0`, `AWAC`+`STAS`, `GPRW(2)`, and `PMCR` instead of guessing by generation.
+          4. **Added `SSDT-PNLF-PC00.aml`** for 11th–14th Gen (`PC00.GFX0`) laptop backlight control alongside `SSDT-PNLF.aml` (`PCI0.GFX0`) for 6th–10th Gen.
+          5. **Fixed `VoodooPS2Controller.kext` on PS/2 laptops:** CI now bundles official `acidanthera/VoodooPS2` with `VoodooInput.kext` intact (while guaranteeing zero duplicate `VoodooInput` on I2C/SMBus laptops).
+          6. **Fixed `config-base.plist` defaults:** `PickerVariant=PureMinimal` (matching bundled theme) and `LauncherOption=Disabled` (prevents UEFI NVRAM pollution from USB boots).
+          7. **Fixed ThinkPad T14 Gen 2 `_WAK -> ZWAK` ACPI patch** (`5F57414B09 -> 5A57414B09`) to properly pair with `SSDT-WAK.aml`.
+          8. **Fixed Windows 11 Intel SST audio codec regex:** matches both `HDAUDIO\` and `INTELAUDIO\FUNC_01&VEN_...` codecs.
+          9. **Fixed AMD Navi 22 (`73DF` RX 6700 XT) classification:** removed from native `WhateverGreen` list into explicit NootRX/spoof warning + expanded Intel Killer AX1650/AX1675 Wi-Fi detection.
+          10. **Smart Multi-SSD EFI Resolution & 100 MB ESP Space Guard:** resolves the real physical disk hosting `/` via APFS Physical Store, cleans Spotlight/Trashes bloat, and verifies free ESP space before touching existing `EFI/OC` (preserving Windows `EFI/Microsoft`).
+          11. **Desktop-safe S3 Auto-Patcher:** guards `pmset -b` behind real battery detection so desktops/mini-PCs never fail Stage 2.
+          12. **Automated CI Self-Test Gate:** every release compiles `OpenCore-Universal-USB-Creator.exe` and runs `--self-test` across **10 real-world PC archetypes (30 generated `config*.plist` files)** validated by **`ocvalidate.exe 1.0.8`** + full `.aml`/`.kext` file-existence & anti-conflict assertions.
 
           ### Downloads
           1. **Windows 10/11:** `OpenCore-Universal-USB-Creator.exe`
@@ -188,9 +233,9 @@ jobs:
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $exe $dmg "SHA256SUMS.txt" --clobber
-            gh release edit $tag --title "OpenCore Universal AutoBuilder v2.0.0 (Windows .exe + macOS .dmg)" --notes $notes
+            gh release edit $tag --title "OpenCore Universal AutoBuilder v2.1.0 (Windows .exe + macOS .dmg)" --notes $notes
           } else {
             gh release create $tag $exe $dmg "SHA256SUMS.txt" `
-              --title "OpenCore Universal AutoBuilder v2.0.0 (Windows .exe + macOS .dmg)" `
+              --title "OpenCore Universal AutoBuilder v2.1.0 (Windows .exe + macOS .dmg)" `
               --notes $notes
           }
