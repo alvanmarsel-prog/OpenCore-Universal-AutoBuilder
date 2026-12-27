@@ -1,0 +1,8 @@
+.DS_Store
+._*
+bin/
+obj/
+payload-universal.zip
+build-*/
+dist-*/
+SHA256SUMS*.txt
