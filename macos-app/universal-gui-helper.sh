@@ -13,7 +13,14 @@ AUDIT_JS="$RES_DIR/universal-audit.js"
 BACKUP_ROOT="/Library/Application Support/UniversalHackintosh/EFI-Backups"
 STATE_DIR="/Library/Application Support/UniversalHackintosh"
 
-if [[ ! -f "$PROFILE_JSON" && -f "$STATE_DIR/machine-profile.json" ]]; then
+# Do not modify the app's sealed Resources after signing.
+if [[ "$RES_DIR" == *.app/Contents/Resources && -f "$RES_DIR/../../../EFI/OC/machine-profile.json" ]]; then
+  GEN_EFI="$RES_DIR/../../../EFI"
+  PROFILE_JSON="$GEN_EFI/OC/machine-profile.json"
+elif [[ -f "/Volumes/MACINSTALL/EFI/OC/machine-profile.json" ]]; then
+  GEN_EFI="/Volumes/MACINSTALL/EFI"
+  PROFILE_JSON="$GEN_EFI/OC/machine-profile.json"
+elif [[ ! -f "$PROFILE_JSON" && -f "$STATE_DIR/machine-profile.json" ]]; then
   PROFILE_JSON="$STATE_DIR/machine-profile.json"
 elif [[ ! -f "$PROFILE_JSON" && -f "/Volumes/MACINSTALL/machine-profile.json" ]]; then
   PROFILE_JSON="/Volumes/MACINSTALL/machine-profile.json"
@@ -45,39 +52,51 @@ function run(argv) {
 JXA
 }
 
-# Find the EFI partition on the SAME physical disk as macOS '/' (multi-SSD safe!)
+# Only an unambiguous internal GPT disk backing the running APFS volume.
+field() { /usr/bin/plutil -extract "$2" raw -o - - <<< "$1" 2>/dev/null; }
 find_internal_efi() {
-  local root_dev whole_disk phys_store efi_dev
-  root_dev="$(diskutil info / 2>/dev/null | awk -F': *' '/Device Identifier:/{print $2}')"
-  whole_disk="$(diskutil info "/dev/$root_dev" 2>/dev/null | awk -F': *' '/Part of Whole:/{print $2}')"
-  # If '/' lives inside a synthesized APFS container, resolve its APFS Physical Store!
-  phys_store="$(diskutil info "/dev/$whole_disk" 2>/dev/null | awk -F': *' '/APFS Physical Store:/{print $2}' | head -n 1)"
-  if [[ -n "$phys_store" ]]; then
-    whole_disk="$(diskutil info "/dev/$phys_store" 2>/dev/null | awk -F': *' '/Part of Whole:/{print $2}')"
-  fi
-  if [[ -n "$whole_disk" ]]; then
-    efi_dev="$(diskutil list "/dev/$whole_disk" 2>/dev/null | awk '/EFI/{print $NF}' | head -n 1)"
-    if [[ -n "$efi_dev" ]]; then
-      echo "$efi_dev"
-      return 0
-    fi
-  fi
-  # Fallback: first internal physical EFI partition
-  efi_dev="$(diskutil list internal physical 2>/dev/null | awk '/EFI/{print $NF}' | head -n 1)"
-  echo "${efi_dev:-disk0s1}"
+  local root store whole table disk part item count=0 result="" i
+  root="$(diskutil info -plist /)" || return 1
+  [[ "$(field "$root" Internal)" == true ]] || return 1
+  store="$(field "$root" APFSPhysicalStores.0.APFSPhysicalStore)" || return 1
+  if field "$root" APFSPhysicalStores.1.APFSPhysicalStore >/dev/null; then return 1; fi
+  [[ "$store" == disk<->s<-> ]] || return 1
+  whole="${store%s*}"
+  table="$(diskutil list -plist internal physical)" || return 1
+  for ((i=0; i<64; i++)); do
+    disk="AllDisksAndPartitions.$i"
+    item="$(field "$table" "$disk.DeviceIdentifier")" || break
+    [[ "$item" == "$whole" ]] || continue
+    [[ "$(field "$table" "$disk.Content")" == GUID_partition_scheme ]] || return 1
+    local j found=0
+    for ((j=0; j<128; j++)); do
+      part="$disk.Partitions.$j"
+      item="$(field "$table" "$part.DeviceIdentifier")" || break
+      if [[ "$item" == "$store" ]]; then found=1; fi
+      if [[ "$(field "$table" "$part.Content")" == EFI ]]; then
+        result="$item"
+        (( ++count ))
+      fi
+    done
+    [[ $found == 1 && $count == 1 && "$result" == "${whole}s"<-> ]] || return 1
+    print -r -- "$result"
+    return 0
+  done
+  return 1
 }
 
 mount_efi() {
-  local dev="$1"
-  local mnt
-  mnt="$(diskutil info "/dev/$dev" 2>/dev/null | awk -F': *' '/Mount Point:/{print $2}')"
-  if [[ -n "$mnt" ]]; then
-    echo "$mnt|1"
-    return 0
+  local dev="$1" data mnt was=1
+  data="$(diskutil info -plist "/dev/$dev")" || return 1
+  if ! mnt="$(field "$data" MountPoint)" || [[ -z "$mnt" ]]; then
+    diskutil mount "/dev/$dev" >/dev/null || return 1
+    was=0
+    data="$(diskutil info -plist "/dev/$dev")" || return 1
   fi
-  diskutil mount "/dev/$dev" >/dev/null
-  mnt="$(diskutil info "/dev/$dev" 2>/dev/null | awk -F': *' '/Mount Point:/{print $2}')"
-  echo "$mnt|0"
+  mnt="$(field "$data" MountPoint)" || return 1
+  [[ "$mnt" == /Volumes/* && -d "$mnt" && "$(field "$data" DeviceIdentifier)" == "$dev" &&
+     "$(field "$data" Internal)" == true && "$(field "$data" Content)" == EFI ]] || return 1
+  echo "$mnt|$was"
 }
 
 unmount_if_needed() {
@@ -86,6 +105,12 @@ unmount_if_needed() {
   if [[ "$was_mounted" == "0" ]]; then
     diskutil unmount "/dev/$dev" >/dev/null 2>&1 || true
   fi
+}
+
+profile_matches_cpu() {
+  local expected
+  expected="$(json_get "$1" CpuModel invalid)"
+  [[ "$(json_get "$1" GraphicsReview 1)" == 0 && "$expected" == <-> && "$expected" != 0 && "$expected" == "$2" ]]
 }
 
 cmd_auto_detect() {
@@ -131,12 +156,12 @@ cmd_auto_detect() {
   if [[ -f "$STATE_DIR/efi-installed.marker" ]]; then chk_ssd=1; fi
 
   local int_efi ab_ver chk_watcher=0
-  int_efi="$(find_internal_efi)"
+  int_efi="$(find_internal_efi || echo sin-identificar)"
   ab_ver="$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:AutoBuilder-Version 2>/dev/null | awk '{print $2}' || true)"
   [[ -f "/Library/LaunchAgents/local.universal-hackintosh.autopatcher.plist" ]] && chk_watcher=1
 
   local phase="PHASE2" title="Fase 2 detectada — Configuración final e instalación en SSD"
-  local desc="Aplica S3 puro, HiDPI, bloqueo de actualizaciones e instala tu EFI personalizado en /dev/$int_efi protegiendo Windows."
+  local desc="Aplica HiDPI e instala tu EFI personalizado en /dev/$int_efi protegiendo Windows."
   local btn="▶ Iniciar Fase 2 Automática (1 Clic)"
 
   if [[ "$need_wex" == "1" && "$has_metal" == "0" ]]; then
@@ -144,13 +169,28 @@ cmd_auto_detect() {
     title="Fase 1 detectada — Activar aceleración Intel Xe (WhateverXe)"
     desc="Instala WhateverXe-Graphics 0.4.6 + QuickSync HEVC/VP9 y activa el EFI acelerado para reiniciar con Metal."
     btn="▶ Iniciar Fase 1 Automática (1 Clic)"
-  elif [[ "$chk_pmset" == "1" && "$chk_antiupd" == "1" && "$chk_ssd" == "1" ]]; then
+  elif [[ "$chk_ssd" == "1" ]]; then
     phase="READY"
     title="✅ Sistema Universal configurado y al día"
     desc="Tu EFI personalizado está en /dev/$int_efi. Puedes ejecutar la Auditoría, el Asistente de Audio o el Autoparche S3 cuando gustes."
     btn="▶ Re-aplicar / Actualizar EFI y Ajustes"
   fi
 
+  local source_profile="$GEN_EFI/OC/machine-profile.json"
+  if [[ ! -d "$GEN_EFI/OC" ]]; then source_profile="/Volumes/MACINSTALL/EFI/OC/machine-profile.json"; fi
+  if [[ "$int_efi" == sin-identificar || -e /Library/GPUBundles/nvmtl-xe/libnmxvt.dylib ]] ||
+     ! profile_matches_cpu "$source_profile" "$cpu_model"; then
+    phase="REVIEW"
+    title="Revisión manual necesaria"
+    desc="Destino EFI o CPU sin confirmar, o XeGfx existente. Ejecuta Auditoría antes de cambiar la configuración."
+    btn="Auditar sin instalar"
+  fi
+  if [[ -f "$STATE_DIR/pending-boot" ]]; then
+    phase="REVIEW"
+    title="Arranque pendiente de confirmación"
+    desc="Confirma solo tras arrancar desde el SSD. Si falló, inicia macOS desde el USB y usa Recuperación."
+    btn="Auditar sin instalar"
+  fi
   echo "OS_VER=$os_ver"
   echo "MODEL=$model"
   echo "CPU_BRAND=$cpu_brand"
@@ -270,19 +310,128 @@ EOF
   fi
 }
 
-install_efi_to_ssd() {
-  if [[ ! -d "$GEN_EFI/OC" ]]; then
-    if [[ -d "/Volumes/MACINSTALL/EFI/OC" ]]; then
-      GEN_EFI="/Volumes/MACINSTALL/EFI"
-      log "Usando EFI detectado automáticamente desde USB: $GEN_EFI"
-    else
-      warn "No se encontró GeneratedEFI embebido ni /Volumes/MACINSTALL/EFI (conecta el USB creado en Windows)."
+check_source() {
+  if [[ ! -d "$GEN_EFI/OC" ]]; then GEN_EFI="/Volumes/MACINSTALL/EFI"; fi
+  [[ -x "$OCVAL" && -s "$GEN_EFI/BOOT/BOOTx64.efi" && -s "$GEN_EFI/OC/OpenCore.efi" &&
+     -s "$GEN_EFI/OC/config.plist" ]] || { err "Falta EFI completa u ocvalidate."; return 1; }
+  local cfg
+  for cfg in "$GEN_EFI"/OC/config*.plist; do
+    "$OCVAL" "$cfg" || return 1
+  done
+}
+
+# Keep the original folders until both replacements are ready on the same ESP.
+commit_efi() {
+  local base="$1" stage="$2" prev="$2/previous" boot="BOOT/BOOTx64.efi"
+  mkdir "$prev" || return 1
+  mkdir -p "$base/BOOT" || return 1
+  if [[ -e "$base/OC" ]]; then mv "$base/OC" "$prev/OC" || return 1; fi
+  if mv "$stage/OC" "$base/OC"; then
+    if mv -f "$stage/BOOTx64.efi" "$base/$boot"; then
       return 0
     fi
+    mv "$base/OC" "$stage/OC" || return 1
   fi
+  if [[ -d "$prev/OC" ]]; then mv "$prev/OC" "$base/OC" || return 1; fi
+  return 1
+}
 
+# Recovery restores OC and the fallback boot file only. A missing login is
+# ambiguous, so never replace a bootloader solely because of a timeout.
+efi_fingerprint() (
+  set -eo pipefail
+  cd "$1" || return 1
+  [[ -s OC/OpenCore.efi && -s OC/config.plist && -s BOOT/BOOTx64.efi ]] || return 1
+  [[ ! -L OC && ! -L BOOT && ! -L BOOT/BOOTx64.efi ]] || return 1
+  [[ -z "$(find OC -type l -print)" ]] || return 1
+  { shasum -a 256 BOOT/BOOTx64.efi &&
+    find OC -type f ! -name '._*' ! -name '.DS_Store' -exec shasum -a 256 {} +; } |
+    LC_ALL=C sort | shasum -a 256 | cut -d' ' -f1
+)
+
+partition_id() {
+  local info uuid
+  info="$(diskutil info -plist "/dev/$1")" || return 1
+  uuid="$(field "$info" DiskUUID)" || return 1
+  [[ "$uuid" =~ ^[A-Fa-f0-9-]{36}$ ]] || return 1
+  print -r -- "$uuid"
+}
+
+prepare_recovery() {
+  local backup="$1" uuid="$2" finger
+  [[ ! -e "$STATE_DIR/pending-boot" ]] || { err "Arranque pendiente de revisión."; return 1; }
+  if [[ ! -d "$backup/EFI/OC" ]]; then
+    warn "Primera instalación sin OpenCore previo. Conserva el USB de rescate."
+    return 0
+  fi
+  finger="$(efi_fingerprint "$backup/EFI")" || { err "Respaldo incompleto."; return 1; }
+  "$OCVAL" "$backup/EFI/OC/config.plist" || { err "Revisar EFI anterior antes de continuar."; return 1; }
+  print -r -- "$finger" > "$backup/digest"
+  print -r -- "$uuid" > "$backup/partition"
+  sysctl -n kern.boottime > "$backup/session"
+  print -r -- "${backup:t}" > "$STATE_DIR/pending-boot"
+}
+
+verify_recovery() {
+  local backup="$1" uuid="$2" hash
+  [[ "$uuid" == "$(<"$backup/partition")" ]] || return 1
+  hash="$(efi_fingerprint "$backup/EFI")" || return 1
+  [[ -n "$hash" && "$hash" == "$(<"$backup/digest")" ]] || return 1
+  "$OCVAL" "$backup/EFI/OC/config.plist" || return 1
+}
+
+restore_files() {
+  local base="$1" backup="$2" uuid="$3" stage
+  verify_recovery "$backup" "$uuid" || { err "No coincide el respaldo con la partición o cambió su contenido."; return 1; }
+  stage="$(mktemp -d "$base/.restore.XXXXXXXX")" || return 1
+  mkdir "$stage/BOOT" || return 1
+  cp -R "$backup/EFI/OC" "$stage/OC" || return 1
+  cp "$backup/EFI/BOOT/BOOTx64.efi" "$stage/BOOT/BOOTx64.efi" || return 1
+  [[ "$(efi_fingerprint "$stage")" == "$(<"$backup/digest")" ]] || return 1
+  mv "$stage/BOOT/BOOTx64.efi" "$stage/BOOTx64.efi" || return 1
+  commit_efi "$base" "$stage" || return 1
+  [[ "$(efi_fingerprint "$base")" == "$(<"$backup/digest")" ]] || return 1
+  rm -rf "$stage"
+}
+
+cmd_recovery() {
+  local name backup dev uuid info mnt was current
+  [[ -f "$STATE_DIR/pending-boot" ]] || { err "Sin respaldo pendiente."; return 1; }
+  name="$(<"$STATE_DIR/pending-boot")"
+  [[ "$name" =~ ^EFI\.[A-Za-z0-9]{8}$ ]] || return 1
+  backup="$BACKUP_ROOT/$name"
+  dev="$(find_internal_efi)" || return 1
+  uuid="$(partition_id "$dev")" || return 1
+  verify_recovery "$backup" "$uuid" || return 1
+  if [[ "$1" == confirm-boot ]]; then
+    [[ "$(sysctl -n kern.boottime)" != "$(<"$backup/session")" ]] || { err "Todavía no se ha reiniciado."; return 1; }
+    [[ -s "$backup/installed" ]] || return 1
+  fi
+  info="$(mount_efi "$dev")" || return 1
+  mnt="${info%|*}"
+  was="${info#*|}"
+  trap "unmount_if_needed '$dev' '$was'" EXIT
+  [[ "$(partition_id "$dev")" == "$uuid" ]] || return 1
+  if [[ "$1" == confirm-boot ]]; then
+    [[ "$(efi_fingerprint "$mnt/EFI")" == "$(<"$backup/installed")" ]] || { err "EFI modificada."; return 1; }
+  else
+    current="$(mktemp -d "$BACKUP_ROOT/rejected.XXXXXXXX")"
+    cp -R "$mnt/EFI" "$current/EFI"
+    export COPYFILE_DISABLE=1
+    restore_files "$mnt/EFI" "$backup" "$uuid" || return 1
+    rm -f "$STATE_DIR/efi-installed.marker"
+    ok "Restaurados OC y BOOTx64.efi. Copia previa en $current."
+  fi
+  mv "$STATE_DIR/pending-boot" "$backup/$1"
+  unmount_if_needed "$dev" "$was"
+  trap - EXIT
+  ok "Revisión de arranque finalizada."
+}
+
+install_efi_to_ssd() {
+  check_source
   local dev mnt_info mnt was_mnt
-  dev="$(find_internal_efi)"
+  dev="$(find_internal_efi)" || { err "EFI interna ambigua o no encontrada."; return 1; }
   mnt_info="$(mount_efi "$dev")"
   mnt="${mnt_info%|*}"
   was_mnt="${mnt_info#*|}"
@@ -290,35 +439,22 @@ install_efi_to_ssd() {
 
   log "Preparando instalación de EFI en /dev/$dev ($mnt)..."
   mkdir -p "$BACKUP_ROOT" "$STATE_DIR"
-  if [[ -f "$PROFILE_JSON" ]]; then
-    cp -f "$PROFILE_JSON" "$STATE_DIR/machine-profile.json"
-  fi
   if [[ -d "$mnt/EFI/Microsoft" ]]; then
     ok "Detectado Windows Boot Manager (EFI/Microsoft) — 100 % preservado."
   fi
 
-  # Clean macOS dot-junk on FAT32 ESP to maximize free space (crucial on 100 MB Windows ESPs!)
-  rm -rf "$mnt/.Spotlight-V100" "$mnt/.Trashes" "$mnt/.fseventsd" "$mnt/EFI/OC.backup-"* 2>/dev/null || true
-
-  # Measure exact required KB vs available KB (including space freed by replacing existing EFI/OC)
-  local need_kb old_oc_kb avail_kb effective_kb
-  need_kb="$(du -sk "$GEN_EFI/OC" | awk '{print $1}')"
-  old_oc_kb=0
-  [[ -d "$mnt/EFI/OC" ]] && old_oc_kb="$(du -sk "$mnt/EFI/OC" | awk '{print $1}')"
+  local need_kb avail_kb stage bdir
+  need_kb="$(du -sk "$GEN_EFI" | awk '{print $1}')"
   avail_kb="$(df -k "$mnt" | awk 'NR==2{print $4}')"
-  effective_kb=$(( avail_kb + old_oc_kb ))
-  log "Espacio ESP: requerido ~${need_kb} KB | disponible tras reemplazar OC: ~${effective_kb} KB"
-  if (( effective_kb < need_kb + 1024 )); then
-    err "Espacio insuficiente en la partición EFI /dev/$dev (requiere ~$((need_kb/1024 + 2)) MB libres, hay ~$((effective_kb/1024)) MB)."
-    err "No se modificó nada para proteger tu arranque actual."
-    exit 1
-  fi
-
-  if [[ -d "$mnt/EFI/OC" ]]; then
-    local bdir="$BACKUP_ROOT/OC-$(date +%Y%m%d-%H%M%S)"
-    cp -R "$mnt/EFI/OC" "$bdir"
-    ok "Respaldo previo guardado fuera de la partición EFI: $bdir"
-  fi
+  (( avail_kb > need_kb + 2048 )) || { err "Espacio insuficiente para preparar EFI sin borrar la actual."; return 1; }
+  bdir="$(mktemp -d "$BACKUP_ROOT/EFI.XXXXXXXX")"
+  if [[ -d "$mnt/EFI" ]]; then cp -R "$mnt/EFI" "$bdir/EFI"; fi
+  log "Respaldo: $bdir"
+  mkdir -p "$mnt/EFI"
+  stage="$(mktemp -d "$mnt/EFI/.pending.XXXXXXXX")"
+  export COPYFILE_DISABLE=1
+  cp -R "$GEN_EFI/OC" "$stage/OC"
+  cp "$GEN_EFI/BOOT/BOOTx64.efi" "$stage/BOOTx64.efi"
 
   # Preserve existing valid SMBIOS from SSD (pure JXA — ZERO Python!)
   local smbios_line=""
@@ -344,19 +480,13 @@ JXA
 )"
   fi
 
-  rm -rf "$mnt/EFI/OC"
-  mkdir -p "$mnt/EFI/BOOT"
-  cp -f "$GEN_EFI/BOOT/BOOTx64.efi" "$mnt/EFI/BOOT/BOOTx64.efi"
-  cp -R "$GEN_EFI/OC" "$mnt/EFI/OC"
-  find "$mnt/EFI" -name '._*' -delete 2>/dev/null || true
-
   if [[ -f "$GEN_EFI/OC/config-acelerado.plist" ]]; then
-    cp -f "$GEN_EFI/OC/config-acelerado.plist" "$mnt/EFI/OC/config.plist"
-    ok "Activado config-acelerado.plist como config.plist definitivo en el SSD."
+    cp -f "$GEN_EFI/OC/config-acelerado.plist" "$stage/OC/config.plist"
+    ok "Preparado config-acelerado.plist como config.plist definitivo en el SSD."
   fi
 
   if [[ -n "$smbios_line" ]]; then
-    /usr/bin/osascript -l JavaScript - "$mnt/EFI/OC/config.plist" "$smbios_line" <<'JXA'
+    /usr/bin/osascript -l JavaScript - "$stage/OC/config.plist" "$smbios_line" <<'JXA'
 ObjC.import("Foundation");
 function run(argv) {
   var parts = argv[1].split("|");
@@ -372,17 +502,24 @@ function run(argv) {
     if (rom && !rom.isNil()) gen.setObjectForKey(rom, $("ROM"));
   }
   var out = $.NSPropertyListSerialization.dataWithPropertyListFormatOptionsError(plist, $.NSPropertyListXMLFormat_v1_0, 0, null);
-  out.writeToFileAtomically($(argv[0]), true);
+  if (!out.writeToFileAtomically($(argv[0]), true)) throw Error("SMBIOS");
 }
 JXA
-    ok "SMBIOS previo del SSD preservado (${smbios_line%%|*})."
+    ok "SMBIOS previo del SSD preservado."
   fi
 
-  if [[ -x "$OCVAL" ]]; then
-    "$OCVAL" "$mnt/EFI/OC/config.plist"
-    ok "ocvalidate 1.0.8 validó el EFI instalado sin errores."
+  "$OCVAL" "$stage/OC/config.plist"
+  [[ "$(find_internal_efi)" == "$dev" ]] || { err "Cambió el destino EFI"; return 1; }
+  local uuid
+  uuid="$(partition_id "$dev")"
+  if [[ -d "$mnt/EFI/OC" ]]; then
+    [[ "$(efi_fingerprint "$mnt/EFI")" == "$(efi_fingerprint "$bdir/EFI")" ]] || return 1
   fi
-
+  prepare_recovery "$bdir" "$uuid"
+  commit_efi "$mnt/EFI" "$stage" || { err "Error de sustitución. Revisa $stage y $bdir"; return 1; }
+  rm -rf "$stage"
+  if [[ -s "$bdir/digest" ]]; then efi_fingerprint "$mnt/EFI" > "$bdir/installed"; fi
+  cp -f "$PROFILE_JSON" "$STATE_DIR/machine-profile.json"
   date > "$STATE_DIR/efi-installed.marker"
   unmount_if_needed "$dev" "$was_mnt"
   trap - EXIT
@@ -425,6 +562,16 @@ EOF
 }
 
 cmd_check_post_ota() {
+  if (( EUID != 0 )) && [[ -s "$HOME/Library/Application Support/UniversalHackintosh/Observaciones/baseline" ]]; then
+    /bin/zsh "$RES_DIR/collect.zsh" after || warn "No se pudo comparar el inventario."
+  fi
+  if [[ -s "$STATE_DIR/pending-boot" ]]; then
+    /usr/bin/osascript -e 'display notification "Revisa el arranque desde el SSD en Recuperación antes de confirmarlo." with title "AutoBuilder"' || true
+  fi
+  if [[ -e /Library/GPUBundles/nvmtl-xe/libnmxvt.dylib ]]; then
+    echo "XeGfx detectado. Comprueba vídeo con video-test antes de cambiar controladores."
+    return 0
+  fi
   local need_wex=0 km ab_prof cur_build last_build disp missing_reason=""
   if [[ -f "$PROFILE_JSON" ]]; then
     need_wex="$(json_get "$PROFILE_JSON" RequiresGraphicsRootPatch 0)"
@@ -478,45 +625,64 @@ OSA
 }
 
 cmd_auto_run() {
+  [[ "$(uname -m)" == x86_64 && "$(sysctl -n machdep.cpu.vendor)" == GenuineIntel ]] || { err "Se requiere Intel."; return 1; }
+  find_internal_efi >/dev/null || { err "Sin destino EFI inequívoco."; return 1; }
+  check_source
+  [[ -f "$GEN_EFI/OC/machine-profile.json" ]] || { err "Falta perfil de la EFI."; return 1; }
+  PROFILE_JSON="$GEN_EFI/OC/machine-profile.json"
+  if [[ -e /Library/GPUBundles/nvmtl-xe/libnmxvt.dylib ]]; then
+    err "XeGfx existente. Usa la auditoría y revisa manualmente la compatibilidad antes de sustituir la EFI."
+    return 1
+  fi
   local phase
+  profile_matches_cpu "$PROFILE_JSON" "$(sysctl -n machdep.cpu.model)" ||
+    { err "Perfil sin modelo de CPU verificable o CPU distinta. Usa el escaneo de Windows en el equipo destino."; return 1; }
   phase="$(cmd_auto_detect | awk -F= '/^PHASE=/{print $2}')"
+  [[ "$phase" == PHASE1 || "$phase" == PHASE2 || "$phase" == READY ]] || { err "Se requiere revisión manual."; return 1; }
   log "=== EJECUTANDO MODO AUTOMÁTICO ($phase) ==="
 
   if [[ "$phase" == "PHASE1" ]]; then
     log "Instalando WhateverXe-Graphics 0.4.6 (.pkg) para aceleración Metal Intel Xe..."
     local wex_pkg="$RES_DIR/post-install/WhateverXe-Graphics-0.4.6.pkg"
-    local tmp_pkg="/tmp/WhateverXe-Graphics-0.4.6.pkg"
+    local scratch
+    scratch="$(mktemp -d /private/tmp/autobuilder.XXXXXXXX)"
+    local tmp_pkg="$scratch/graphics.pkg"
     local use_pkg=""
     if [[ -s "$wex_pkg" ]]; then
       use_pkg="$wex_pkg"
-    elif [[ -s "$tmp_pkg" ]]; then
-      use_pkg="$tmp_pkg"
     else
       log "Descargando WhateverXe-Graphics-0.4.6.pkg oficial desde GitHub..."
       curl -fL --retry 3 "https://github.com/b00t0x/WhateverXe-Graphics/releases/download/v0.4.6/WhateverXe-Graphics-0.4.6.pkg" -o "$tmp_pkg"
       use_pkg="$tmp_pkg"
     fi
+    local tgz="$RES_DIR/post-install/XeHEVCEncoder-0.2.0.tar.gz"
+    [[ -s "$tgz" && "$(shasum -a 256 "$tgz" | cut -d' ' -f1)" == 1f63a33a6faaa84561aa6a34fbe1440254bfc002f1b0d917ff616e09f25d2d71 ]] ||
+      { err "Paquete de vídeo ausente o modificado."; return 1; }
+    [[ "$(shasum -a 256 "$use_pkg" | cut -d' ' -f1)" == 70d5045937c3d34dabf6c5b7faf001bec904f6c64b6c1d4d0d350bea62200933 ]] ||
+      { err "WhateverXe 0.4.6 modificado."; return 1; }
     installer -pkg "$use_pkg" -target /
     ok "WhateverXe-Graphics-0.4.6.pkg instalado correctamente."
 
     log "Instalando bundle unificado QuickSync HEVC + VP9 (AppleIntelICLGraphicsVADriver.bundle)..."
-    local tgz="$RES_DIR/post-install/XeHEVCEncoder-0.2.0.tar.gz"
     if [[ -f "$tgz" ]]; then
       mkdir -p /Library/GPUBundles
-      tar -xzf "$tgz" -C /tmp/
-      if [[ -d "/tmp/AppleIntelICLGraphicsVADriver.bundle" ]]; then
+      tar -xzf "$tgz" -C "$scratch"
+      if [[ -d "$scratch/AppleIntelICLGraphicsVADriver.bundle" ]]; then
         rm -rf /Library/GPUBundles/AppleIntelICLGraphicsVADriver.bundle
-        cp -R /tmp/AppleIntelICLGraphicsVADriver.bundle /Library/GPUBundles/
+        cp -R "$scratch/AppleIntelICLGraphicsVADriver.bundle" /Library/GPUBundles/
         chown -R root:wheel /Library/GPUBundles/AppleIntelICLGraphicsVADriver.bundle
         ok "Bundle unificado HEVC + VP9 instalado en /Library/GPUBundles."
+      else
+        err "Bundle de vídeo incompleto."
+        return 1
       fi
+    else
+      err "Falta el archivo de vídeo."
+      return 1
     fi
+    rm -rf "$scratch"
 
-    if [[ -f "/Volumes/MACINSTALL/EFI/OC/config-acelerado.plist" ]]; then
-      cp -f "/Volumes/MACINSTALL/EFI/OC/config-acelerado.plist" "/Volumes/MACINSTALL/EFI/OC/config.plist"
-      ok "USB MACINSTALL actualizado a config-acelerado.plist para el próximo arranque."
-    fi
-
+    # Preserve the original rescue USB.
     install_efi_to_ssd
     install_post_ota_watcher
     ok "Fase 1 completada. Apaga por completo y vuelve a encender para arrancar con Metal activo."
@@ -526,15 +692,9 @@ cmd_auto_run() {
   # Phase 2 / Refresh
   defaults write /Library/Preferences/com.apple.windowserver DisplayResolutionEnabled -bool true
   ok "HiDPI activado."
-  defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false
-  defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
-  defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false
-  ok "Bloqueo anti-actualizaciones automáticas (anti-Tahoe) aplicado."
-  nvram bluetoothExternalDongleFailed=%00 bluetoothInternalControllerInfo=%00%00%00%00%00%00%00%00%00%00%00%00%00%00 2>/dev/null || true
-  ok "Fix NVRAM de Bluetooth aplicado."
-  install_capslock_nodelay
-  apply_s3_autopatch
-  apply_edid_rgb_fix
+  # Keep the system update policy under user control.
+  log "Se conserva la política de actualizaciones del usuario."
+  log "S3 y EDID son opcionales. Bluetooth y teclado conservan sus ajustes."
   install_efi_to_ssd
   install_post_ota_watcher
   ok "=== FASE 2 UNIVERSAL COMPLETADA CON ÉXITO ==="
@@ -549,7 +709,7 @@ cmd_audio_test_tone() {
 # Pure-macOS JXA AppleALC Audio Layout Cycler (updates BOTH alcid= AND DeviceProperties — ZERO Python!)
 cmd_audio_cycle_layout() {
   local dev mnt_info mnt was_mnt
-  dev="$(find_internal_efi)"
+  dev="$(find_internal_efi)" || { err "EFI interna ambigua o no encontrada."; return 1; }
   mnt_info="$(mount_efi "$dev")"
   mnt="${mnt_info%|*}"
   was_mnt="${mnt_info#*|}"
@@ -561,8 +721,12 @@ cmd_audio_cycle_layout() {
     exit 1
   fi
 
+  [[ -x "$OCVAL" ]] || return 1
+  local candidate
+  candidate="$(mktemp "$mnt/EFI/OC/audio.XXXXXXXX")"
+  cp "$cfg" "$candidate"
   local next_id
-  next_id="$(/usr/bin/osascript -l JavaScript - "$cfg" "$PROFILE_JSON" <<'JXA'
+  next_id="$(/usr/bin/osascript -l JavaScript - "$candidate" "$PROFILE_JSON" <<'JXA'
 ObjC.import("Foundation");
 function isNil(o) { return !o || (typeof o.isNil === "function" && o.isNil()); }
 function run(argv) {
@@ -607,35 +771,79 @@ function run(argv) {
   nvAdd.setObjectForKey($(bargs), $("boot-args"));
 
   var out = $.NSPropertyListSerialization.dataWithPropertyListFormatOptionsError(plist, $.NSPropertyListXMLFormat_v1_0, 0, null);
-  out.writeToFileAtomically($(cfgPath), true);
+  if (!out.writeToFileAtomically($(cfgPath), true)) throw Error("layout-id");
   return cur + "->" + nxt;
 }
 JXA
 )"
-  if [[ -x "$OCVAL" ]]; then
-    "$OCVAL" "$cfg" >/dev/null
-  fi
+  "$OCVAL" "$candidate"
+  mv -f "$candidate" "$cfg"
   ok "AppleALC layout-id rotado en $cfg (DeviceProperties + alcid=): $next_id (validado con ocvalidate 1.0.8)."
   ok "Reinicia tu PC y vuelve a pulsar 'Asistente Audio' para probar el nuevo layout-id."
   unmount_if_needed "$dev" "$was_mnt"
   trap - EXIT
 }
 
+cmd_video_test() {
+  (( EUID != 0 )) || { err "Ejecuta como usuario sin privilegios."; return 1; }
+  unset DYLD_INSERT_LIBRARIES
+  local ff="" exe codec dir enc dec count backend failures=0
+  for exe in "$HOME/.local/bin/ffmpeg" /usr/local/bin/ffmpeg /opt/homebrew/bin/ffmpeg; do
+    if [[ -x "$exe" ]]; then ff="$exe"; break; fi
+  done
+  [[ -n "$ff" ]] || { warn "FFmpeg ausente. Vídeo sin verificar."; return 0; }
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/vt-check.XXXXXXXX")"
+  log "FFmpeg: $ff | registros: $dir"
+  "$ff" -version > "$dir/version"
+  for codec in h264 hevc; do
+    enc="$dir/$codec-encode.log"
+    dec="$dir/$codec-decode.log"
+    if ! XEVT_LOG=1 "$ff" -nostdin -nostats -xerror -f lavfi -i testsrc2=size=1280x720:rate=30 \
+      -frames:v 30 -c:v "${codec}_videotoolbox" -allow_sw 0 -b:v 8M "$dir/$codec.mov" > "$enc" 2>&1; then
+      warn "$codec sin verificar. Falló la generación o codificación. Ver $enc"
+      failures=1
+      continue
+    fi
+    backend="VideoToolbox, implementación sin identificar"
+    if grep -q '^xevtenc: 30 pictures,' "$enc"; then
+      backend="XeGfx confirmado para los fotogramas"
+      if grep -q '^xevtenc: 1 pictures,' "$enc"; then backend+=" y sesión breve"; fi
+    fi
+    if "$ff" -nostdin -nostats -progress pipe:1 -xerror -hwaccel none -c:v "$codec" \
+      -i "$dir/$codec.mov" -fps_mode passthrough -f null - > "$dec" 2>&1; then
+      count="$(awk -F= '/^frame=[0-9]+$/{n=$2} END{print n}' "$dec")"
+      if [[ "$count" == 30 ]] && grep -q '^progress=end' "$dec"; then
+        ok "$codec 30/30, $backend"
+        continue
+      fi
+    fi
+    warn "$codec decodificación incompleta. Ver $dec"
+    failures=1
+  done
+  return "$failures"
+}
+
 cmd_audit() {
-  /usr/bin/osascript -l JavaScript "$AUDIT_JS" "$RES_DIR"
+  /usr/bin/osascript -l JavaScript "$AUDIT_JS" "$RES_DIR" "$PROFILE_JSON"
 }
 
 case "${1:-}" in
+  restore-boot|confirm-boot) cmd_recovery "$1" ;;
+  before|after|scan|watch) /bin/zsh "$RES_DIR/collect.zsh" "$1" ;;
+  target) find_internal_efi ;;
+  video-test) cmd_video_test ;;
   auto-detect)        cmd_auto_detect ;;
   auto-run)           cmd_auto_run ;;
   check-post-ota)     cmd_check_post_ota ;;
   s3-autopatch)       apply_s3_autopatch ;;
   edid-rgb-fix)       apply_edid_rgb_fix ;;
   audio-test)         cmd_audio_test_tone ;;
-  audio-next-layout)  cmd_audio_cycle_layout ;;
+  audio-next-layout)
+    [[ ! -e "$STATE_DIR/pending-boot" ]] || { err "Confirma el arranque antes de modificar audio."; exit 1; }
+    cmd_audio_cycle_layout ;;
   audit)              cmd_audit ;;
   *)
-    echo "Uso: $0 {auto-detect|auto-run|check-post-ota|s3-autopatch|edid-rgb-fix|audio-test|audio-next-layout|audit}"
+    echo "Uso: $0 {target|video-test|auto-detect|auto-run|check-post-ota|s3-autopatch|edid-rgb-fix|audio-test|audio-next-layout|audit}"
     exit 1
     ;;
 esac

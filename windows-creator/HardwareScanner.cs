@@ -49,6 +49,9 @@ namespace UniversalHackintoshCreator
         public bool AmdDgpuNeedsPikera { get; set; } = false;
         public bool HasUnsupportedDgpu { get; set; } = false;
         public string UnsupportedDgpuName { get; set; } = "";
+        public bool GraphicsReview { get; set; } = true;
+        public bool MultipleIntelAdapters { get; set; }
+        public string GraphicsEvidence { get; set; } = "PCI pendiente";
         public string GraphicsDriver { get; set; } = "WhateverGreen";
         public bool RequiresGraphicsRootPatch { get; set; } = false;
 
@@ -485,6 +488,8 @@ namespace UniversalHackintoshCreator
                         {
                             if (ven == "8086")
                             {
+                                if (p.HasIntelIgpu && p.IntelIgpuDevId != dev)
+                                    p.MultipleIntelAdapters = true;
                                 p.HasIntelIgpu = true;
                                 p.IntelIgpuDevId = dev;
                                 p.IntelIgpuName = name;
@@ -656,6 +661,8 @@ namespace UniversalHackintoshCreator
 
         public static void ClassifyCompatibility(MachineProfile p)
         {
+            p.GraphicsReview = true;
+            p.RequiresGraphicsRootPatch = false;
             p.Warnings.Clear();
             p.Notes.Clear();
 
@@ -719,6 +726,43 @@ namespace UniversalHackintoshCreator
                     p.Warnings.Add($"CPU no soportado automáticamente ({p.CpuName}). Este generador universal soporta Intel 6ª a 14ª Gen.");
                     return;
             }
+
+            // IDs from the project fixtures. Unknown combinations are not evidence of Xe support.
+            string id = (p.IntelIgpuDevId ?? "").Trim().ToUpperInvariant();
+            string adapter = "8086:" + id;
+            bool amd = p.HasSupportedAmdDgpu && !p.IsLaptop &&
+                Regex.IsMatch(p.AmdDgpuDevId ?? "", "^[A-Fa-f0-9]{4}$") &&
+                p.AmdDgpuDevId != "0000" && !string.Equals(p.AmdDgpuDevId, "FFFF", StringComparison.OrdinalIgnoreCase);
+            string driver = null;
+            if (amd)
+            {
+                adapter = "1002:" + p.AmdDgpuDevId;
+                driver = "WhateverGreen";
+            }
+            else if (p.HasIntelIgpu && !p.MultipleIntelAdapters)
+            {
+                switch (p.CpuGeneration + "/" + id)
+                {
+                    case "tigerlake/9A49":
+                    case "alderlake_n/46D1":
+                    case "alderlake/46A6":
+                        driver = "WhateverXe"; break;
+                    case "skylake/1916":
+                    case "kabylake/5916":
+                    case "coffeelake/3EA0":
+                    case "coffeelake/3E98":
+                    case "cometlake/9B41":
+                    case "icelake/8A52":
+                        driver = "WhateverGreen"; break;
+                }
+            }
+            p.GraphicsReview = driver == null;
+            p.GraphicsDriver = driver ?? "VESA";
+            p.RequiresGraphicsRootPatch = driver == "WhateverXe";
+            p.GraphicsEvidence = p.BuildType + " | " + p.CpuGeneration + " | " + adapter + " -> " + p.GraphicsDriver;
+            p.Notes.Add(p.GraphicsEvidence);
+            if (p.GraphicsReview)
+                p.Warnings.Add("GPU sin coincidencia PCI inequívoca. Se genera VESA para revisión manual. No se activará aceleración automática.");
 
             if (p.HasUnsupportedDgpu)
             {
