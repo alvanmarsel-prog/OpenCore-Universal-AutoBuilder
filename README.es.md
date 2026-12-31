@@ -2,6 +2,8 @@
   <img src="assets/banner.svg" alt="OpenCore Universal AutoBuilder Banner" width="100%"/>
 </p>
 
+> **Versión en evaluación** · [Automatizaciones](AUTOMATIZACIONES.es.md) · [Validación](VALIDACION.es.md). Las descargas de abajo corresponden a v2.2.0 estable. Esta revisión mantiene la EFI junto a la app y exige revisar el hardware sin verificar. Usar solo medios de prueba.
+
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp; <strong>🇲🇽 Español</strong>
 </p>

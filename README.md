@@ -2,6 +2,8 @@
   <img src="assets/banner.svg" alt="OpenCore Universal AutoBuilder Banner" width="100%"/>
 </p>
 
+> **Development preview** · [Automation guide (Spanish)](AUTOMATIZACIONES.es.md) · [Validation](VALIDACION.es.md). Downloads below refer to stable v2.2.0. The preview keeps the EFI beside the app and requires review for unverified hardware. Test on spare media only.
+
 <p align="center">
   <strong>🇺🇸 English</strong> &nbsp;|&nbsp; <a href="README.es.md">🇲🇽 Español</a>
 </p>

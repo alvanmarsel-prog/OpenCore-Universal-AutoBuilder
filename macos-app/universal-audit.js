@@ -38,7 +38,7 @@ function run(argv) {
   function addFail(c, m, f) { FAIL.push([c, m, f || ""]); }
 
   var scriptDir = (argv && argv.length > 0) ? String(argv[0]) : ".";
-  var prof = readJson(scriptDir + "/machine-profile.json")
+  var prof = readJson(argv[1] || scriptDir + "/machine-profile.json")
           || readJson("/Library/Application Support/UniversalHackintosh/machine-profile.json")
           || {};
 

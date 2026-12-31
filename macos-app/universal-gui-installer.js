@@ -115,7 +115,7 @@ function run(argv) {
     st.labels.hidpi.stringValue = $(badge(kv.CHK_HIDPI === "1", "Escala HiDPI activada"));
     st.labels.antiupd.stringValue = $(badge(kv.CHK_ANTIUPD === "1", "Bloqueo anti-actualizaciones (anti-Tahoe)"));
     st.labels.tb4.stringValue = $(badge(kv.CHK_TB4 === "1", "Thunderbolt 4 / USB4 (OpenUSB4 — si aplica)"));
-    st.labels.ssd.stringValue = $(badge(kv.CHK_SSD === "1", "EFI personalizado en /dev/" + (kv.INTERNAL_EFI || "disk0s1") + " (Windows protegido)"));
+    st.labels.ssd.stringValue = $(badge(kv.CHK_SSD === "1", "EFI personalizado en /dev/" + (kv.INTERNAL_EFI || "sin-identificar") + " (Windows protegido)"));
     st.labels.watcher.stringValue = $(badge(kv.CHK_WATCHER === "1", "Guardián Post-OTA estilo OCLP (vigila actualizaciones de macOS)"));
   }
 
@@ -126,6 +126,13 @@ function run(argv) {
       "onAutoRun:": {
         types: ["void", ["id"]],
         implementation: function () {
+          if (st.det.PHASE === "REVIEW") {
+            runHelper(["scan"], false, "Comparando hardware...");
+          runHelper(["audit"], false, "Revisando sistema...");
+            runHelper(["video-test"], false, "Verificando vídeo...");
+            return;
+          }
+          if (runHelper(["before"], false, "Guardando referencia de hardware...") === null) return;
           var out = runHelper(["auto-run"], true, "Ejecutando configuración automática (1 Clic)...");
           refresh();
           if (out !== null) alertBox("¡Completado!", "La configuración automática terminó correctamente. Si se actualizó el EFI, reinicia tu PC.", false);
@@ -163,7 +170,35 @@ function run(argv) {
       "onAudit:": {
         types: ["void", ["id"]],
         implementation: function () {
+          runHelper(["scan"], false, "Comparando hardware...");
           runHelper(["audit"], false, "Ejecutando Auditoría Universal Profunda...");
+          runHelper(["video-test"], false, "Verificando H.264 y HEVC con FFmpeg...");
+        }
+      },
+      "onCompare:": {
+        types: ["void", ["id"]],
+        implementation: function () {runHelper(["scan"],false,"Comparando con la referencia...");}
+      },
+      "onWatch:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          alertBox("Conexión en caliente", "Inicia con el dispositivo desconectado. Tras pulsar Aceptar espera unos segundos, conéctalo y después desconéctalo. Se tomarán siete muestras. La interfaz esperará al finalizar.", false);
+          runHelper(["watch"],false,"Observando USB, pantallas, audio y Thunderbolt...");
+        }
+      },
+      "onRecovery:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          var a=$.NSAlert.alloc.init;
+          a.messageText=$("Revisión del arranque");
+          a.informativeText=$("Confirma solo si arrancaste la nueva EFI desde el SSD. Para volver a la anterior, inicia este macOS desde un USB de rescate. Restaurar reemplaza OC y BOOTx64.efi en la partición interna verificada.");
+          a.addButtonWithTitle($("Cancelar"));
+          a.addButtonWithTitle($("Confirmar arranque"));
+          a.addButtonWithTitle($("Restaurar EFI previa"));
+          var choice=a.runModal;
+          if(choice === $.NSAlertSecondButtonReturn) runHelper(["confirm-boot"],true,"Confirmando arranque...");
+          if(choice === $.NSAlertThirdButtonReturn) runHelper(["restore-boot"],true,"Recuperando EFI anterior...");
+          refresh();
         }
       },
       "onRefresh:": {
@@ -179,11 +214,11 @@ function run(argv) {
     $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskClosable | $.NSWindowStyleMaskMiniaturizable,
     $.NSBackingStoreBuffered, false
   );
-  win.title = $("Universal Hackintosh Installer v2.2 — 1-Click Auto-Fix (Zero-Python)");
+  win.title = $("Universal Hackintosh Installer • evaluación local");
   win.center;
   var cv = win.contentView;
 
-  cv.addSubview(makeLabel("Universal Hackintosh Installer v2.2", 24, 618, 672, 26, 18, true, false));
+  cv.addSubview(makeLabel("Universal Hackintosh Installer • evaluación local", 24, 618, 672, 26, 18, true, false));
   st.lblMeta = makeLabel("Detectando hardware...", 24, 596, 672, 18, 11.5, false, true);
   cv.addSubview(st.lblMeta);
 
@@ -209,13 +244,16 @@ function run(argv) {
   cv.addSubview(makeButton("🩺 Auditoría", 494, 228, 114, 30, ctrl, "onAudit:", false));
   cv.addSubview(makeButton("↻", 616, 228, 80, 30, ctrl, "onRefresh:", false));
 
-  st.lblProgress = makeLabel("Listo", 24, 202, 672, 18, 11.5, true, true);
+  cv.addSubview(makeButton("Comparar hardware",24,193,200,30,ctrl,"onCompare:",false));
+  cv.addSubview(makeButton("Monitor USB / TB / HDMI",228,193,245,30,ctrl,"onWatch:",false));
+  cv.addSubview(makeButton("Recuperación",477,193,219,30,ctrl,"onRecovery:",false));
+  st.lblProgress = makeLabel("Listo", 24, 170, 672, 18, 11.5, true, true);
   cv.addSubview(st.lblProgress);
 
-  var scroll = $.NSScrollView.alloc.initWithFrame(R(24, 20, 672, 176));
+  var scroll = $.NSScrollView.alloc.initWithFrame(R(24, 20, 672, 144));
   scroll.hasVerticalScroller = true;
   scroll.borderType = $.NSBezelBorder;
-  st.txtLog = $.NSTextView.alloc.initWithFrame(R(0, 0, 672, 176));
+  st.txtLog = $.NSTextView.alloc.initWithFrame(R(0, 0, 672, 144));
   st.txtLog.editable = false;
   st.txtLog.font = $.NSFont.fontWithNameSize($("Menlo"), 11);
   scroll.documentView = st.txtLog;

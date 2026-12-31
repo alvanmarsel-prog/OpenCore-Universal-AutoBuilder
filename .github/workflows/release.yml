@@ -1,17 +1,19 @@
-name: Build & Publish Universal 1-Click Release (macOS .dmg + Windows .exe)
+name: AutoBuilder CI and preview
 
 on:
   push:
-    branches: [ main ]
-    paths:
-      - 'engine/**'
-      - 'windows-creator/**'
-      - 'macos-app/**'
-      - '.github/workflows/release.yml'
+    branches: [main, 'integration/**']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: Publish a separate GitHub prerelease after validation
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
@@ -31,6 +33,9 @@ jobs:
           fi
           zsh -n macos-app/universal-gui-helper.sh
           zsh -n macos-app/build-universal-macos-app.sh
+          zsh tests/safe.zsh
+          zsh -n macos-app/collect.zsh
+          node tests/hardware.js
           engine/tools/ocvalidate engine/templates/config-base.plist
 
       - name: Build Universal Hackintosh Installer.app & .dmg + Self-Tests
@@ -41,6 +46,8 @@ jobs:
           RES="$APP/Contents/Resources"
           codesign --verify --deep --strict "$APP"
           test -f "$RES/universal-audit.js"
+          test -s "$RES/hardware.js"
+          test -s "$RES/collect.zsh"
           test ! -f "$RES/universal-audit.py"
           "$RES/universal-gui-helper.sh" auto-detect
           "$RES/universal-gui-helper.sh" check-post-ota
@@ -56,7 +63,7 @@ jobs:
             build-macos/OpenCore-Universal-Installer-macOS.dmg
             build-macos/Universal-Hackintosh-Installer.app.zip
 
-  build-windows-and-release:
+  build-windows:
     needs: build-macos
     runs-on: windows-latest
     steps:
@@ -219,6 +226,9 @@ jobs:
             "acpi/SSDT-PLUG-DRTNIA.aml",
             "acpi/SSDT-PNLF-PC00.aml",
             "Universal Hackintosh Installer.app/Contents/MacOS/UniversalHackintoshInstaller",
+            "Universal Hackintosh Installer.app/Contents/Resources/hardware.js",
+            "Universal Hackintosh Installer.app/Contents/Resources/collect.zsh",
+            "Universal Hackintosh Installer.app/Contents/Resources/universal-gui-helper.sh",
             "Universal Hackintosh Installer.app/Contents/Resources/universal-audit.js"
           )) {
             if ($names -notcontains $req) { throw "Missing required embedded file: $req" }
@@ -253,42 +263,33 @@ jobs:
           }
           Write-Host "[PASS] Automated CNKL + 8-Preset + 12-PC / 36-config CI gate passed with 0 errors!"
 
-      - name: Publish Release v2.2.0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoBuilder-evaluation
+          if-no-files-found: error
+          path: |
+            windows-creator/bin/Release/net48/OpenCore-Universal-USB-Creator.exe
+            dist-macos/OpenCore-Universal-Installer-macOS.dmg
+            SHA256SUMS.txt
+
+  preview:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_preview && github.ref == 'refs/heads/main'
+    needs: build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AutoBuilder-evaluation
+      - name: Verify and publish a unique prerelease
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $exe = "windows-creator/bin/Release/net48/OpenCore-Universal-USB-Creator.exe"
-          $dmg = "dist-macos/OpenCore-Universal-Installer-macOS.dmg"
-          $tag = "v2.2.0"
-          $notes = @'
-          ## OpenCore Universal AutoBuilder `v2.2.0` — `OpenCorePkg 1.0.8` + `OCLP` Zero-SSV Engineering Edition
-
-          Brings the strongest architectural mechanisms from **`acidanthera/OpenCorePkg 1.0.8`** and **`dortania/OpenCore-Legacy-Patcher`** directly into our **100% deterministic, Zero-Python, Zero-SSV 1-click PC Hackintosh** pipeline.
-
-          ### What's New in `v2.2.0`
-          - **Native C# `macrecovery` `CNKL` Chunklist + Apple RSA-2048 Verifier (`ChunklistVerifier.cs`):** cryptographically verifies every downloaded `BaseSystem.dmg` chunk against Apple's signed chunklist (exact `Apple_EFI_ROM_public_key_1` modulus & PKCS#1 v1.5 SHA-256) and deletes corrupted images automatically.
-          - **Multi-OS Recovery Selector:** choose **macOS Sequoia 15**, **Sonoma 14**, or **Ventura 13** using official `OpenCorePkg` `boards.json` board-IDs.
-          - **Offline Target PC Presets (8 built-in profiles):** inspired by OCLP's `custom_model` mode — build a bootable USB for any Intel 6th–14th Gen target PC even from an unsupported AMD Ryzen Windows machine.
-          - **OCLP Pure-EFI, Zero-SSV Broadcom Modern Wireless (`Sonoma 14 / Sequoia 15`):** auto-bundles and enables `AMFIPass`, `LegacyWiFiCompat`, `IOSkywalkFamily`, `IO80211FamilyLegacy` (`AirPortBrcmNIC`), `AirportBrcmFixup`, `Kernel -> Block IOSkywalkFamily`, `brcmfx-country=#a`, and `csr-active-config=03080000` without touching `/System`.
-          - **Official `OpenCorePkg 1.0.8` Auxiliary Drivers & Tools:** adds `FirmwareSettingsEntry.efi` (1-click reboot into BIOS), `ControlMsrE2.efi` (CFG Lock checker), and `OpenShell.efi` (hidden behind `Space`).
-          - **OCLP `FeatureUnlock.kext` + `Innie.kext` + Skylake Laptop `AAPL,GfxYTile`:** unlocks AirPlay/Sidecar/Continuity on 6th–9th Gen SMBIOS, fixes internal NVMe icons on `MacPro7,1`, and fixes Skylake laptop framebuffer (`00001659` + `AAPL,GfxYTile`).
-          - **OCLP-Style `#Revision` Dict & NVRAM Build Telemetry:** stamps `AutoBuilder-Version` and `AutoBuilder-Profile` cleanly inside `config.plist` and NVRAM (`4D1FDA02-...`).
-          - **Zero-Python Post-OTA Auto-Patch Watcher (`check-post-ota`):** persists the app to `/Library/Application Support/UniversalHackintosh/` and installs a lightweight LaunchAgent that checks macOS build changes, Metal state, and `/Library/GPUBundles` at login.
-          - **Expanded Automated CI Gate:** verifies `ChunklistVerifier` (SHA-256 + corruption + truncation + RSA-2048 ModPow), all 8 offline presets, and **12 real-world PC archetypes × 3 modes = 36/36 `ocvalidate.exe 1.0.8` configs**.
-
-          ### Downloads
-          1. **Windows 10/11:** `OpenCore-Universal-USB-Creator.exe`
-          2. **macOS:** `OpenCore-Universal-Installer-macOS.dmg`
-          '@
-
-          gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $exe $dmg "SHA256SUMS.txt" --clobber
-            gh release edit $tag --title "OpenCore Universal AutoBuilder v2.2.0 (Windows .exe + macOS .dmg)" --notes $notes
-          } else {
-            gh release create $tag $exe $dmg "SHA256SUMS.txt" `
-              --title "OpenCore Universal AutoBuilder v2.2.0 (Windows .exe + macOS .dmg)" `
-              --notes $notes
-          }
+          set -euo pipefail
+          cp windows-creator/bin/Release/net48/*.exe dist-macos/*.dmg .
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --check -
+          gh release create "v2.3.0-preview.${GITHUB_RUN_NUMBER}" *.exe *.dmg SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "AutoBuilder 2.3.0 preview ${GITHUB_RUN_NUMBER}" \
+            --notes "Evaluation build. Physical boot and USB formatting require separate testing. See AUTOMATIZACIONES.es.md."

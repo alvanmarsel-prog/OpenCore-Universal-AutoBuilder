@@ -150,6 +150,11 @@ namespace UniversalHackintoshCreator
                 string src = Path.Combine(kextLib, bundle);
                 if (!Directory.Exists(src))
                 {
+                    if (bundle == "Lilu.kext" || bundle == "VirtualSMC.kext" ||
+                        bundle == "WhateverXe.kext" || bundle == "WhateverGreen.kext" ||
+                        bundle == "OpenUSB4.kext" || bundle == "USBMap.kext" ||
+                        bundle == "USBToolBox.kext" || bundle == "UTBDefault.kext")
+                        throw new DirectoryNotFoundException("Falta componente seleccionado: " + bundle);
                     log?.Invoke($"[AVISO] Kext opcional no encontrado en biblioteca: {bundle}");
                     return;
                 }
@@ -204,6 +209,8 @@ namespace UniversalHackintoshCreator
 
             // Graphics: NEVER load WhateverGreen and WhateverXe simultaneously!
             bool useWhateverXe = profile.GraphicsDriver.Equals("WhateverXe", StringComparison.OrdinalIgnoreCase);
+            if (profile.GraphicsReview)
+                log?.Invoke("[AVISO] Solo VESA: " + profile.GraphicsEvidence);
             if (useWhateverXe)
             {
                 AddKext("AMFIAnchor.kext", "AMFI Anchor for WhateverXe userspace graphics bundles");
@@ -337,8 +344,9 @@ namespace UniversalHackintoshCreator
             // 4. Generate SMBIOS using macserial.exe
             string serial = "C02000000000", mlb = "C0200000000000000", uuid = Guid.NewGuid().ToString().ToUpperInvariant();
             byte[] romBytes = GenerateAppleRom();
-            if (generateSmbios && File.Exists(macserialPath))
+            if (generateSmbios)
             {
+                if (!File.Exists(macserialPath)) throw new FileNotFoundException("Falta macserial", macserialPath);
                 var sm = RunMacSerial(macserialPath, profile.RecommendedSmbios);
                 serial = sm.Item1;
                 mlb = sm.Item2;
@@ -351,12 +359,14 @@ namespace UniversalHackintoshCreator
             string installCfgPath = Path.Combine(ocOut, "config-install.plist");
             string safeCfgPath = Path.Combine(ocOut, "config-safe-vesa.plist");
 
-            WriteOpenCoreConfig(baseTemplate, dailyCfgPath, profile, selectedAmls, acpiPatches, kextEntries, serial, mlb, uuid, romBytes, ModeKind.Daily);
-            WriteOpenCoreConfig(baseTemplate, installCfgPath, profile, selectedAmls, acpiPatches, kextEntries, serial, mlb, uuid, romBytes, ModeKind.Install);
+            var dailyMode = profile.GraphicsReview ? ModeKind.SafeVesa : ModeKind.Daily;
+            WriteOpenCoreConfig(baseTemplate, dailyCfgPath, profile, selectedAmls, acpiPatches, kextEntries, serial, mlb, uuid, romBytes, dailyMode);
+            WriteOpenCoreConfig(baseTemplate, installCfgPath, profile, selectedAmls, acpiPatches, kextEntries, serial, mlb, uuid, romBytes, profile.GraphicsReview ? ModeKind.SafeVesa : ModeKind.Install);
             WriteOpenCoreConfig(baseTemplate, safeCfgPath, profile, selectedAmls, acpiPatches, kextEntries, serial, mlb, uuid, romBytes, ModeKind.SafeVesa);
 
             // 6. Validate EVERY generated config with ocvalidate.exe (OpenCore 1.0.8)!
-            if (File.Exists(ocvalidatePath))
+            if (!File.Exists(ocvalidatePath))
+                throw new FileNotFoundException("Falta ocvalidate", ocvalidatePath);
             {
                 foreach (string cfg in new[] { dailyCfgPath, installCfgPath, safeCfgPath })
                 {
@@ -662,7 +672,7 @@ namespace UniversalHackintoshCreator
             // --- OCLP-style #Revision dict & NVRAM Build Telemetry (100% ocvalidate 1.0.8 clean) ---
             const string OcNvramGuid = "4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102";
             var ocNv = GetDictValue(nvAdd, OcNvramGuid);
-            SetDictEntry(ocNv, "AutoBuilder-Version", new XElement("string", "2.2.0"));
+            SetDictEntry(ocNv, "AutoBuilder-Version", new XElement("string", "2.3.0-preview"));
             SetDictEntry(ocNv, "AutoBuilder-Profile", new XElement("string", $"{p.CpuGeneration}:{p.GraphicsDriver}"));
 
             var nvDel = GetDictValue(nvramDict, "Delete");
@@ -674,7 +684,7 @@ namespace UniversalHackintoshCreator
             }
 
             SetDictEntry(rootDict, "#Revision", MakeDict(
-                ("AutoBuilder-Version", new XElement("string", "2.2.0")),
+                ("AutoBuilder-Version", new XElement("string", "2.3.0-preview")),
                 ("OpenCore-Version", new XElement("string", "1.0.8-RELEASE")),
                 ("Build-Type", new XElement("string", p.BuildType ?? "Built on Target PC")),
                 ("Build-Mode", new XElement("string", mode.ToString())),

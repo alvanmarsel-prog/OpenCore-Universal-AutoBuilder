@@ -18,6 +18,7 @@ namespace UniversalHackintoshCreator
 {
     internal sealed class UsbDiskInfo
     {
+        public string DeviceId { get; set; }
         public int Index { get; set; }
         public string Model { get; set; }
         public long SizeBytes { get; set; }
@@ -74,7 +75,7 @@ namespace UniversalHackintoshCreator
 
         public MainForm()
         {
-            Text = "Universal Hackintosh USB Creator v2.2 — 1-Click Auto-EFI (OpenCore 1.0.8 + OCLP)";
+            Text = "Universal Hackintosh USB Creator • EVALUACIÓN LOCAL (OpenCore 1.0.8 + OCLP)";
             Size = new Size(760, 756);
             MinimumSize = new Size(760, 756);
             MaximumSize = new Size(760, 756);
@@ -391,20 +392,20 @@ namespace UniversalHackintoshCreator
             _cmbUsb.Items.Clear();
             try
             {
-                using (var s = new ManagementObjectSearcher("SELECT Index, Model, Size, InterfaceType, MediaType FROM Win32_DiskDrive"))
+                using (var s = new ManagementObjectSearcher("SELECT Index, Model, Size, InterfaceType, PNPDeviceID FROM Win32_DiskDrive"))
                 {
                     foreach (ManagementObject drive in s.Get())
                     {
                         string iface = Convert.ToString(drive["InterfaceType"]) ?? "";
-                        string media = Convert.ToString(drive["MediaType"]) ?? "";
-                        if (!iface.Equals("USB", StringComparison.OrdinalIgnoreCase) &&
-                            media.IndexOf("Removable", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        string id = Convert.ToString(drive["PNPDeviceID"]);
+                        if (!iface.Equals("USB", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(id)) continue;
                         long size = drive["Size"] != null ? Convert.ToInt64(drive["Size"]) : 0;
                         if (size < 1800L * 1024 * 1024) continue;
                         int idx = Convert.ToInt32(drive["Index"]);
                         var info = new UsbDiskInfo
                         {
                             Index = idx,
+                            DeviceId = id,
                             Model = (Convert.ToString(drive["Model"]) ?? "USB").Trim(),
                             SizeBytes = size,
                             DriveLetter = FindDriveLetterForDisk(idx)
@@ -453,6 +454,11 @@ namespace UniversalHackintoshCreator
                 return;
             }
 
+            if (_profile.GraphicsReview && !exportOnly)
+            {
+                MessageBox.Show(_profile.GraphicsEvidence + "\nPCI sin confirmar. Usa Exportar EFI para revisar el perfil VESA.");
+                return;
+            }
             string targetRoot = "";
             UsbDiskInfo disk = null;
             if (exportOnly)
@@ -483,18 +489,7 @@ namespace UniversalHackintoshCreator
             {
                 Directory.CreateDirectory(tempDir);
 
-                if (!exportOnly && _chkFormat.Checked)
-                {
-                    SetProgress(6, "Paso 1/5: Formateando USB en GPT + FAT32 (MACINSTALL)...");
-                    targetRoot = await Task.Run(() => FormatUsbDisk(disk, ct), ct);
-                    Log($"[OK] USB formateado en {targetRoot}");
-                }
-                else if (!exportOnly && (string.IsNullOrEmpty(targetRoot) || !Directory.Exists(targetRoot)))
-                {
-                    throw new InvalidOperationException("El USB seleccionado no tiene letra de unidad asignada. Marca la casilla 'Formatear USB' o asígnale una letra en Windows.");
-                }
-
-                SetProgress(15, "Paso 2/5: Extrayendo biblioteca universal OpenCore 1.0.8 + kexts + SSDTs...");
+                SetProgress(15, "Paso 1/5: Extrayendo biblioteca universal OpenCore 1.0.8 + kexts + SSDTs...");
                 await Task.Run(() =>
                 {
                     using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload-universal.zip"))
@@ -502,24 +497,22 @@ namespace UniversalHackintoshCreator
                         z.ExtractToDirectory(tempDir);
                 }, ct);
 
-                SetProgress(35, $"Paso 3/5: Compilando EFI personalizado para {_profile.CpuGenerationLabel}...");
-                string efiOut = Path.Combine(targetRoot, "EFI");
-                if (Directory.Exists(efiOut))
-                    Directory.Move(efiOut, Path.Combine(targetRoot, "EFI.backup-" + DateTime.Now.ToString("yyyyMMdd-HHmmss")));
-
+                SetProgress(35, $"Paso 2/5: Compilando EFI personalizado para {_profile.CpuGenerationLabel}...");
+                string efiOut = Path.Combine(tempDir, "GeneratedEFI");
+                bool generateSmbios = _chkSmbios.Checked;
                 string serial = await Task.Run(() => OpenCoreBuilder.BuildPersonalizedEfi(
                     _profile,
                     tempDir,
                     efiOut,
                     Path.Combine(tempDir, "tools", "macserial.exe"),
                     Path.Combine(tempDir, "tools", "ocvalidate.exe"),
-                    _chkSmbios.Checked,
+                    generateSmbios,
                     Log), ct);
 
                 // Save machine-profile.json inside EFI/OC and USB root
                 string profJson = _profile.ToJson();
                 File.WriteAllText(Path.Combine(efiOut, "OC", "machine-profile.json"), profJson, new UTF8Encoding(false));
-                File.WriteAllText(Path.Combine(targetRoot, "machine-profile.json"), profJson, new UTF8Encoding(false));
+
 
                 // For USB first-boot install: if WhateverXe is used, make config-install.plist active as config.plist
                 // and preserve full daily config as config-acelerado.plist (macOS app switches it automatically!)
@@ -531,35 +524,76 @@ namespace UniversalHackintoshCreator
                     Log("[OK] Activado config-install.plist (VESA seguro) en el USB; config-acelerado.plist listo para Fase 1 en macOS.");
                 }
 
-                // Copy Universal macOS .app + embed the generated EFI + machine-profile.json inside it!
+                if (_chkMacApp.Checked && !File.Exists(Path.Combine(tempDir, "Universal Hackintosh Installer.app", "Contents", "MacOS", "UniversalHackintoshInstaller")))
+                    throw new FileNotFoundException("Falta el instalador de macOS solicitado.");
+                if (!File.Exists(Path.Combine(efiOut, "BOOT", "BOOTx64.efi")))
+                    throw new FileNotFoundException("EFI incompleta.");
+                if (!exportOnly && _chkRecovery.Checked)
+                {
+                    var selectedOs = (_cmbMacOsVersion?.SelectedItem as MacOsTarget) ?? MacOsTargets[0];
+                    SetProgress(55, $"Paso 3/5: Descargando {selectedOs.Label} desde Apple...");
+                    await DownloadMacRecoveryAsync(tempDir, selectedOs.BoardId, selectedOs.Label, ct);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                if (!exportOnly && _chkFormat.Checked)
+                {
+                    SetProgress(97, "Paso 4/5: Formateando USB en GPT + FAT32 (MACINSTALL)...");
+                    targetRoot = await Task.Run(() => FormatUsbDisk(disk, ct), ct);
+                    Log($"[OK] USB formateado en {targetRoot}");
+                }
+                else if (!exportOnly && (string.IsNullOrEmpty(targetRoot) || !Directory.Exists(targetRoot)))
+                {
+                    throw new InvalidOperationException("El USB seleccionado no tiene letra de unidad asignada. Marca la casilla 'Formatear USB' o asígnale una letra en Windows.");
+                }
+
+                if (!exportOnly)
+                {
+                    RequireUsb(disk);
+                    if (!string.Equals(FindDriveLetterForDisk(disk.Index), targetRoot, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("La letra del USB cambió.");
+                }
+                if (!exportOnly && _chkRecovery.Checked)
+                {
+                    string recovery = "com.apple.recovery.boot";
+                    string from = Path.Combine(tempDir, recovery);
+                    string to = Path.Combine(targetRoot, recovery);
+                    SetProgress(98, "Copiando Recovery verificado al USB...");
+                    CopyDir(from, to);
+                    await Task.Run(() => ChunklistVerifier.Verify(
+                        Path.Combine(to, "BaseSystem.dmg"), Path.Combine(to, "BaseSystem.chunklist"),
+                        requireAppleRsaSignature: true, onChunkVerified: null), ct);
+                }
+                string live = Path.Combine(targetRoot, "EFI");
+                string pending = live + ".pending-" + Guid.NewGuid().ToString("N");
+                string backup = live + ".backup-" + Guid.NewGuid().ToString("N");
+                CopyDir(efiOut, pending);
+                ct.ThrowIfCancellationRequested();
+                if (!exportOnly) RequireUsb(disk);
+                if (Directory.Exists(live)) Directory.Move(live, backup);
+                try { Directory.Move(pending, live); }
+                catch
+                {
+                    if (Directory.Exists(backup) && !Directory.Exists(live)) Directory.Move(backup, live);
+                    throw;
+                }
+                File.WriteAllText(Path.Combine(targetRoot, "machine-profile.json"), profJson, new UTF8Encoding(false));
+
+                // The signed app reads its sibling EFI. Do not mutate sealed Resources.
                 if (_chkMacApp.Checked)
                 {
-                    SetProgress(50, "Paso 4/5: Copiando app nativa 'Universal Hackintosh Installer.app'...");
+                    SetProgress(99, "Paso 5/5: Copiando app nativa 'Universal Hackintosh Installer.app'...");
                     string appSrc = Path.Combine(tempDir, "Universal Hackintosh Installer.app");
                     string appDst = Path.Combine(targetRoot, "Universal Hackintosh Installer.app");
                     if (Directory.Exists(appSrc))
                     {
-                        if (Directory.Exists(appDst)) Directory.Delete(appDst, true);
-                        await Task.Run(() =>
-                        {
-                            CopyDir(appSrc, appDst);
-                            string resEfi = Path.Combine(appDst, "Contents", "Resources", "GeneratedEFI");
-                            CopyDir(efiOut, resEfi);
-                            // Ensure GeneratedEFI/OC/config.plist is always the FULL daily accelerated config
-                            string accelSrc = Path.Combine(efiOut, "OC", "config-acelerado.plist");
-                            if (File.Exists(accelSrc))
-                                File.Copy(accelSrc, Path.Combine(resEfi, "OC", "config.plist"), true);
-                            File.WriteAllText(Path.Combine(appDst, "Contents", "Resources", "machine-profile.json"), profJson, new UTF8Encoding(false));
-                        }, ct);
-                        Log("[OK] App nativa de macOS lista en el USB con tu EFI personalizado embebido.");
+                        string appPending = appDst + ".pending-" + Guid.NewGuid().ToString("N");
+                        await Task.Run(() => CopyDir(appSrc, appPending), ct);
+                        if (Directory.Exists(appDst))
+                            Directory.Move(appDst, appDst + ".backup-" + Guid.NewGuid().ToString("N"));
+                        Directory.Move(appPending, appDst);
+                        Log("[OK] App sin modificar. Mantén la carpeta EFI junto a la aplicación.");
                     }
-                }
-
-                if (!exportOnly && _chkRecovery.Checked)
-                {
-                    var selectedOs = (_cmbMacOsVersion?.SelectedItem as MacOsTarget) ?? MacOsTargets[0];
-                    SetProgress(55, $"Paso 5/5: Descargando {selectedOs.Label} desde Apple...");
-                    await DownloadMacRecoveryAsync(targetRoot, selectedOs.BoardId, selectedOs.Label, ct);
                 }
 
                 SetProgress(100, "¡COMPLETADO CON ÉXITO!");
@@ -568,7 +602,7 @@ namespace UniversalHackintoshCreator
                     $"Perfil: {_profile.CpuGenerationLabel} | SMBIOS: {_profile.RecommendedSmbios} ({serial})\n" +
                     $"Gráficos: {_profile.GraphicsDriver} | Audio: {_profile.AudioCodecName} (layout {_profile.AudioLayoutId})\n" +
                     $"Thunderbolt 4: {(_profile.HasThunderbolt4Nhi ? "OpenUSB4 incluido" : "No detectado")}\n\n" +
-                    "Al entrar en macOS, abre el USB y haz doble clic en 'Universal Hackintosh Installer.app'.",
+                    (_chkMacApp.Checked ? "Instalador macOS incluido." : "Exportación sin app de macOS."),
                     "¡EFI Universal Listo!", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (OperationCanceledException)
@@ -590,6 +624,27 @@ namespace UniversalHackintoshCreator
             }
         }
 
+        private static void RequireUsb(UsbDiskInfo disk)
+        {
+            using (var q = new ManagementObjectSearcher($"SELECT * FROM Win32_DiskDrive WHERE Index={disk.Index}"))
+            {
+                bool match = false;
+                foreach (ManagementObject d in q.Get())
+                    match = string.Equals(Convert.ToString(d["PNPDeviceID"]), disk.DeviceId, StringComparison.OrdinalIgnoreCase)
+                        && Convert.ToString(d["InterfaceType"]) == "USB" && Convert.ToInt64(d["Size"]) == disk.SizeBytes;
+                if (!match) throw new IOException("USB desconectado o reemplazado. Actualiza la lista.");
+            }
+            using (var q = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
+                $"SELECT * FROM MSFT_Disk WHERE Number={disk.Index}"))
+            {
+                foreach (ManagementObject d in q.Get())
+                    if (Equals(d["IsBoot"], false) && Equals(d["IsSystem"], false) &&
+                        Equals(d["IsOffline"], false) && Equals(d["IsReadOnly"], false) &&
+                        Convert.ToInt32(d["BusType"]) == 7) return;
+            }
+            throw new IOException("No se pudo confirmar un USB escribible ajeno al arranque y al sistema.");
+        }
+
         private string FormatUsbDisk(UsbDiskInfo disk, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
@@ -599,7 +654,9 @@ namespace UniversalHackintoshCreator
             File.WriteAllText(scriptPath, $"select disk {disk.Index}\r\nclean\r\nconvert gpt\r\n{partCmd}\r\nformat fs=fat32 quick label=\"MACINSTALL\"\r\nassign\r\nexit\r\n", Encoding.ASCII);
             try
             {
-                using (var proc = Process.Start(new ProcessStartInfo { FileName = "diskpart.exe", Arguments = $"/s \"{scriptPath}\"", UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true }))
+                ct.ThrowIfCancellationRequested();
+                RequireUsb(disk);
+                using (var proc = Process.Start(new ProcessStartInfo { FileName = Path.Combine(Environment.SystemDirectory, "diskpart.exe"), Arguments = $"/s \"{scriptPath}\"", UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true }))
                 {
                     string o = proc.StandardOutput.ReadToEnd() + proc.StandardError.ReadToEnd();
                     proc.WaitForExit();
@@ -696,7 +753,7 @@ namespace UniversalHackintoshCreator
                     onChunkVerified: (i, total) =>
                     {
                         if (i == total || i % 4 == 0)
-                            SetProgress(93 + (int)(6.0 * i / Math.Max(1, total)),
+                            SetProgress(93 + (int)(3.0 * i / Math.Max(1, total)),
                                 $"Verificando integridad CNKL/SHA-256: bloque {i}/{total}...");
                     }), ct);
             }
@@ -814,8 +871,8 @@ namespace UniversalHackintoshCreator
                     throw new Exception($"FAIL {prof.Model}: PickerVariant is not PureMinimal!");
 
                 // v2.2 OCLP #Revision & NVRAM Telemetry assertions
-                if (!xml.Contains("<key>#Revision</key>") || !xml.Contains("<key>AutoBuilder-Version</key>") || !xml.Contains("<string>2.2.0</string>"))
-                    throw new Exception($"FAIL {prof.Model}: Missing #Revision or AutoBuilder-Version 2.2.0!");
+                if (!xml.Contains("<key>#Revision</key>") || !xml.Contains("<key>AutoBuilder-Version</key>") || !xml.Contains("<string>2.3.0-preview</string>"))
+                    throw new Exception($"FAIL {prof.Model}: Missing #Revision or AutoBuilder-Version 2.3.0-preview!");
 
                 // Skylake laptop framebuffer (00001659) + AAPL,GfxYTile + FeatureUnlock
                 if (prof.CpuGeneration == "skylake" && prof.IsLaptop)
