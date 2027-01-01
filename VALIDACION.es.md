@@ -25,3 +25,13 @@ La primera orden prueba fixtures y la plantilla con ocvalidate. La segunda impri
 ## Antes de publicar
 
 Probar el flujo de Windows, incluido el modo de exportación y el caso de desconexión del USB, en un equipo de laboratorio. Ejecutar los tests de la matriz Windows de release.yml. Verificar la firma de la app después de que Windows agregue recursos y comprobar lanzamiento desde FAT32. Comprobar arranque en USB y recuperación antes de tocar un SSD. Validar suspensión, reactivación, vídeo, audio y conexión en caliente en cada modelo declarado. El flujo de publicación del repositorio es independiente de estas pruebas locales.
+
+## Decodificación VP9 y AV1 con VideoToolbox
+
+La [comparación de la T14](https://github.com/alvanmarsel-prog/ThinkPad-T14-Gen2-Hackintosh-HDMI-Audio/tree/main/metal3/tests/serie31) aporta una prueba que también puede ejecutarse en otros equipos. No instala XeGfx, no sustituye FFmpeg y no modifica la EFI. El perfil T14 y sus ajustes de memoria y colas no se aplican a otros modelos.
+
+```sh
+FFMPEG=/ruta/absoluta/ffmpeg zsh tests/video-vectors.zsh /ruta/a/vectores
+```
+
+Usa archivos IVF de confianza con una lista de referencia por archivo, por ejemplo video.ivf.md5 con un MD5 por cuadro en la primera columna. La prueba reconoce muestras de 10 bits por b10, vp92 o 10bit en el nombre. Requiere VideoToolbox, hwdownload y framemd5. Devuelve error si faltan referencias o si cambia el número, orden o contenido de los cuadros. Los registros quedan en la carpeta temporal indicada. Una coincidencia valida la salida decodificada y no identifica por sí sola el controlador. La ausencia de soporte del códec en el equipo también puede causar un fallo.
